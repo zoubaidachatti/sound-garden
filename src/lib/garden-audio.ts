@@ -1,8 +1,9 @@
 import type { GardenPlant } from "./garden-store";
 import {
-  DEFAULT_TEMPO,
   LOOP_STEPS,
+  MAX_TEMPO,
   MAX_PLANTS,
+  MIN_TEMPO,
   MAX_SIMULTANEOUS_VOICES,
   MAX_VOICES_PER_STEP,
   midiToFrequency,
@@ -24,11 +25,17 @@ export type GardenAudioOptions = {
   readPlants: () => readonly GardenPlant[];
   onDraw: (tick: PlaybackTick) => void;
   mood: GardenMood;
+  tempo: number;
+  volume: number;
+  muted: boolean;
 };
 
 export type GardenAudioEngine = {
   dispose: () => void;
   setMood: (mood: GardenMood) => void;
+  setMuted: (muted: boolean) => void;
+  setTempo: (tempo: number) => void;
+  setVolume: (volume: number) => void;
 };
 
 /**
@@ -36,7 +43,7 @@ export type GardenAudioEngine = {
  * for visuals; this module has no React or Three.js dependency.
  */
 export async function startGardenAudio(
-  { readPlants, onDraw, mood }: GardenAudioOptions,
+  { readPlants, onDraw, mood, tempo, volume, muted: startMuted }: GardenAudioOptions,
 ): Promise<GardenAudioEngine> {
   const Tone = await import("tone");
   await Tone.start();
@@ -44,9 +51,10 @@ export async function startGardenAudio(
   const transport = Tone.getTransport();
   transport.stop();
   transport.position = "0:0:0";
-  transport.bpm.value = DEFAULT_TEMPO;
+  transport.bpm.value = tempo;
 
-  const limiter = new Tone.Limiter(-1).toDestination();
+  const masterGain = new Tone.Gain(startMuted ? 0 : volume / 100).toDestination();
+  const limiter = new Tone.Limiter(-1).connect(masterGain);
   const masterFilter = new Tone.Filter(mood === "night" ? 5_800 : 10_000, "lowpass")
     .connect(limiter);
   const bellSynth = new Tone.PolySynth(Tone.FMSynth, {
@@ -89,52 +97,68 @@ export async function startGardenAudio(
   let step = 0;
   let loopCount = 0;
   let activeVoiceEnds: number[] = [];
+  let muted = startMuted;
+  let currentVolume = volume;
+  const releaseVoices = () => {
+    bellSynth.releaseAll();
+    reedSynth.releaseAll();
+    mushroomSynth.releaseAll();
+    grassSynth.releaseAll();
+    activeVoiceEnds = [];
+  };
   const eventId = transport.scheduleRepeat((time) => {
     const safeStep = step;
     const candidates = plantsForStep(readPlants(), safeStep, MAX_PLANTS, loopCount);
-    const budget = voiceBudget(activeVoiceEnds, time, MAX_SIMULTANEOUS_VOICES);
-    activeVoiceEnds = budget.activeUntil;
-    const playing = candidates.slice(0, budget.available);
+    let playing: readonly GardenPlant[] = [];
 
-    for (const plant of playing) {
-      const midi = plant.midi - (plant.species === "mushroom" ? 12 : 0);
-      const frequency = midiToFrequency(midi);
-      let duration = 0.25;
-      let release = 0.8;
-      let velocity = 0.42;
+    if (muted || currentVolume === 0) {
+      activeVoiceEnds = [];
+    } else {
+      const budget = voiceBudget(activeVoiceEnds, time, MAX_SIMULTANEOUS_VOICES);
+      activeVoiceEnds = budget.activeUntil;
+      playing = candidates.slice(0, budget.available);
 
-      switch (plant.species) {
-        case "bell":
-          bellSynth.triggerAttackRelease(frequency, duration, time, velocity);
-          break;
-        case "reed":
-          duration = 0.62;
-          release = 0.8;
-          velocity = 0.32;
-          reedSynth.triggerAttackRelease(frequency, duration, time, velocity);
-          break;
-        case "mushroom":
-          duration = 0.28;
-          release = 0.1;
-          velocity = 0.46;
-          mushroomSynth.triggerAttackRelease(frequency, duration, time, velocity);
-          break;
-        case "grass":
-          duration = 0.075;
-          release = 0.045;
-          velocity = 0.34;
-          grassSynth.triggerAttackRelease(frequency, duration, time, velocity);
-          break;
+      for (const plant of playing) {
+        const midi = plant.midi - (plant.species === "mushroom" ? 12 : 0);
+        const frequency = midiToFrequency(midi);
+        let duration = 0.25;
+        let release = 0.8;
+        let velocity = 0.42;
+
+        switch (plant.species) {
+          case "bell":
+            bellSynth.triggerAttackRelease(frequency, duration, time, velocity);
+            break;
+          case "reed":
+            duration = 0.62;
+            release = 0.8;
+            velocity = 0.32;
+            reedSynth.triggerAttackRelease(frequency, duration, time, velocity);
+            break;
+          case "mushroom":
+            duration = 0.28;
+            release = 0.1;
+            velocity = 0.46;
+            mushroomSynth.triggerAttackRelease(frequency, duration, time, velocity);
+            break;
+          case "grass":
+            duration = 0.075;
+            release = 0.045;
+            velocity = 0.34;
+            grassSynth.triggerAttackRelease(frequency, duration, time, velocity);
+            break;
+        }
+
+        activeVoiceEnds.push(time + duration + release);
       }
-
-      activeVoiceEnds.push(time + duration + release);
     }
 
     Tone.getDraw().schedule(() => {
+      const heard = muted || currentVolume === 0 ? [] : playing;
       onDraw({
         step: safeStep,
-        plantIds: playing.map((plant) => plant.id),
-        species: [...new Set(playing.map((plant) => plant.species))],
+        plantIds: heard.map((plant) => plant.id),
+        species: [...new Set(heard.map((plant) => plant.species))],
       });
     }, time);
 
@@ -148,6 +172,20 @@ export async function startGardenAudio(
     setMood: (nextMood) => {
       masterFilter.frequency.rampTo(nextMood === "night" ? 5_800 : 10_000, 0.8);
     },
+    setMuted: (nextMuted) => {
+      if (muted === nextMuted) return;
+      muted = nextMuted;
+      if (muted) releaseVoices();
+      masterGain.gain.rampTo(muted ? 0 : currentVolume / 100, 0.025);
+    },
+    setTempo: (nextTempo) => {
+      transport.bpm.value = Math.max(MIN_TEMPO, Math.min(MAX_TEMPO, nextTempo));
+    },
+    setVolume: (nextVolume) => {
+      currentVolume = Math.max(0, Math.min(100, nextVolume));
+      if (currentVolume === 0) releaseVoices();
+      if (!muted) masterGain.gain.rampTo(currentVolume / 100, 0.05);
+    },
     dispose: () => {
       transport.clear(eventId);
       transport.stop();
@@ -157,6 +195,7 @@ export async function startGardenAudio(
       grassSynth.dispose();
       masterFilter.dispose();
       limiter.dispose();
+      masterGain.dispose();
       activeVoiceEnds = [];
     },
   };

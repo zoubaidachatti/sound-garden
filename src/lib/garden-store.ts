@@ -21,15 +21,28 @@ export type BellFlower = GardenPlant & { species: "bell" };
 
 type GardenState = {
   plants: GardenPlant[];
+  history: GardenPlant[][];
+  canUndo: boolean;
   selectedSpecies: PlantSpecies;
   selectSpecies: (species: PlantSpecies) => void;
   plantAt: (x: number, z: number, id?: string) => GardenPlant | null;
   addBellFlower: (x: number, z: number, id?: string) => GardenPlant | null;
   addReed: (x: number, z: number, id?: string) => GardenPlant | null;
+  removePlant: (id: string) => GardenPlant | null;
+  undo: () => void;
   clear: () => void;
 };
 
 export const useGardenStore = create<GardenState>((set, get) => {
+  const withHistory = (state: GardenState, plants: GardenPlant[]) => {
+    const history = [...state.history, state.plants];
+    return {
+      plants,
+      history,
+      canUndo: history.length > 0,
+    };
+  };
+
   const addPlant = (
     species: PlantSpecies,
     x: number,
@@ -51,7 +64,7 @@ export const useGardenStore = create<GardenState>((set, get) => {
 
     set((state) => {
       if (state.plants.length >= MAX_PLANTS) return state;
-      return { plants: [...state.plants, plant] };
+      return withHistory(state, [...state.plants, plant]);
     });
 
     return get().plants.some((current) => current.id === plant.id) ? plant : null;
@@ -59,11 +72,32 @@ export const useGardenStore = create<GardenState>((set, get) => {
 
   return {
     plants: [],
+    history: [],
+    canUndo: false,
     selectedSpecies: "bell",
     selectSpecies: (species) => set({ selectedSpecies: species }),
     plantAt: (x, z, id) => addPlant(get().selectedSpecies, x, z, id),
     addBellFlower: (x, z, id) => addPlant("bell", x, z, id),
     addReed: (x, z, id) => addPlant("reed", x, z, id),
-    clear: () => set({ plants: [] }),
+    removePlant: (id) => {
+      let removed: GardenPlant | null = null;
+      set((state) => {
+        removed = state.plants.find((plant) => plant.id === id) ?? null;
+        if (!removed) return state;
+        return withHistory(state, state.plants.filter((plant) => plant.id !== id));
+      });
+      return removed;
+    },
+    undo: () => set((state) => {
+      if (!state.canUndo) return state;
+      const plants = state.history.at(-1);
+      if (!plants) return state;
+      const history = state.history.slice(0, -1);
+      return { plants, history, canUndo: history.length > 0 };
+    }),
+    clear: () => set((state) => {
+      if (state.plants.length === 0) return state;
+      return withHistory(state, []);
+    }),
   };
 });

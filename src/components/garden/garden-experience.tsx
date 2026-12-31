@@ -1,10 +1,23 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { startGardenAudio } from "@/lib/garden-audio";
 import type { GardenAudioEngine } from "@/lib/garden-audio";
-import { MAX_PLANTS, PLANT_SPECIES } from "@/lib/garden-music";
+import {
+  DEFAULT_TEMPO,
+  MAX_PLANTS,
+  MAX_TEMPO,
+  MIN_TEMPO,
+  PLANT_SPECIES,
+} from "@/lib/garden-music";
 import type { PlantSpecies } from "@/lib/garden-music";
 import { useGardenStore } from "@/lib/garden-store";
 import type { GardenPlant } from "@/lib/garden-store";
@@ -48,13 +61,25 @@ function getServerMotionPreference() {
 
 export function GardenExperience() {
   const plants = useGardenStore((state) => state.plants);
+  const canUndo = useGardenStore((state) => state.canUndo);
   const selectedSpecies = useGardenStore((state) => state.selectedSpecies);
   const selectSpecies = useGardenStore((state) => state.selectSpecies);
+  const removePlant = useGardenStore((state) => state.removePlant);
+  const undoGarden = useGardenStore((state) => state.undo);
+  const clearGarden = useGardenStore((state) => state.clear);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [announcement, setAnnouncement] = useState("Your garden is ready to grow.");
+  const [gardenNotice, setGardenNotice] = useState<string | null>(null);
   const [currentStep, setCurrentStep] = useState<number | null>(null);
   const [isNight, setIsNight] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(72);
+  const [tempo, setTempo] = useState(DEFAULT_TEMPO);
+  const [removeMode, setRemoveMode] = useState(false);
+  const [showSoundControls, setShowSoundControls] = useState(false);
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const audioSettings = useRef({ tempo, volume, muted: isMuted });
   const systemReducedMotion = useSyncExternalStore(
     subscribeToMotionPreference,
     getMotionPreference,
@@ -74,10 +99,111 @@ export function GardenExperience() {
     const count = useGardenStore.getState().plants.length;
     const speciesName = SEED_DETAILS[plant.species].title;
     const plantCountLabel = count === 1 ? "1 plant in the garden" : `${count} plants in the garden`;
+    setGardenNotice(null);
     setAnnouncement(
       `${speciesName} planted on loop step ${plant.step + 1}. ${plantCountLabel}.`,
     );
   }, []);
+
+  const onGardenFull = useCallback(() => {
+    const message = "Your little garden is full. Remove a plant or undo to make room.";
+    setGardenNotice(message);
+    setAnnouncement(message);
+  }, []);
+
+  const undoLastChange = useCallback(() => {
+    if (!useGardenStore.getState().canUndo) return;
+    undoGarden();
+    visualRuntime.activePlantIds.clear();
+    setGardenNotice("Undid your last garden change.");
+    setAnnouncement("Undid your last garden change.");
+  }, [undoGarden, visualRuntime]);
+
+  const onRemovePlant = useCallback((id: string) => {
+    const removed = removePlant(id);
+    if (!removed) return;
+    visualRuntime.activePlantIds.delete(id);
+    const message = `${SEED_DETAILS[removed.species].title} removed. Undo to bring it back.`;
+    setGardenNotice(message);
+    setAnnouncement(message);
+  }, [removePlant, visualRuntime]);
+
+  const toggleMute = useCallback(() => {
+    const nextMuted = !isMuted;
+    audioSettings.current.muted = nextMuted;
+    setIsMuted(nextMuted);
+    audioEngine?.setMuted(nextMuted);
+    if (nextMuted) {
+      visualRuntime.activePlantIds.clear();
+      setAnnouncement("Garden muted. The rhythm is still moving.");
+    } else {
+      setAnnouncement("Garden sound is on.");
+    }
+  }, [audioEngine, isMuted, visualRuntime]);
+
+  const changeTempo = useCallback((nextTempo: number) => {
+    audioSettings.current.tempo = nextTempo;
+    setTempo(nextTempo);
+    audioEngine?.setTempo(nextTempo);
+  }, [audioEngine]);
+
+  const changeVolume = useCallback((nextVolume: number) => {
+    audioSettings.current.volume = nextVolume;
+    setVolume(nextVolume);
+    audioEngine?.setVolume(nextVolume);
+    if (nextVolume === 0) {
+      visualRuntime.activePlantIds.clear();
+      setAnnouncement("Garden volume is turned all the way down.");
+    }
+  }, [audioEngine, visualRuntime]);
+
+  const confirmClear = useCallback(() => {
+    clearGarden();
+    visualRuntime.activePlantIds.clear();
+    setRemoveMode(false);
+    setIsClearConfirmOpen(false);
+    setGardenNotice("Garden cleared. Undo can bring it all back.");
+    setAnnouncement("Garden cleared. Undo can bring it all back.");
+  }, [clearGarden, visualRuntime]);
+
+  const toggleRemoveMode = useCallback(() => {
+    const nextRemoveMode = !removeMode;
+    setRemoveMode(nextRemoveMode);
+    setGardenNotice(
+      nextRemoveMode
+        ? "Tap a plant to remove it. Tap Remove again to return to planting."
+        : null,
+    );
+  }, [removeMode]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement
+        && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+      ) {
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        undoLastChange();
+      } else if (
+        !event.metaKey
+        && !event.ctrlKey
+        && !event.altKey
+        && event.key.toLowerCase() === "m"
+      ) {
+        toggleMute();
+      } else if (event.key === "Escape" && isClearConfirmOpen) {
+        setIsClearConfirmOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isClearConfirmOpen, toggleMute, undoLastChange]);
 
   const onPlaybackStep = useCallback((
     step: number,
@@ -98,6 +224,9 @@ export function GardenExperience() {
       const engine = await startGardenAudio({
         readPlants: () => useGardenStore.getState().plants,
         mood: isNight ? "night" : "day",
+        tempo,
+        volume,
+        muted: isMuted,
         onDraw: ({ step, plantIds, species }) => {
           visualRuntime.step = step;
           visualRuntime.activePlantIds.clear();
@@ -105,6 +234,9 @@ export function GardenExperience() {
           onPlaybackStep(step, plantIds, species);
         },
       });
+      engine.setTempo(audioSettings.current.tempo);
+      engine.setVolume(audioSettings.current.volume);
+      engine.setMuted(audioSettings.current.muted);
       setAudioEngine(engine);
       setIsPlaying(true);
     } catch (error) {
@@ -113,7 +245,7 @@ export function GardenExperience() {
     } finally {
       setIsStarting(false);
     }
-  }, [isNight, isPlaying, isStarting, onPlaybackStep, visualRuntime]);
+  }, [isMuted, isNight, isPlaying, isStarting, onPlaybackStep, tempo, visualRuntime, volume]);
 
   const toggleMotion = useCallback(() => {
     setMotionOverride(!reducedMotion);
@@ -147,8 +279,12 @@ export function GardenExperience() {
       <GardenScene
         runtime={visualRuntime}
         onPlant={onPlant}
+        onGardenFull={onGardenFull}
+        onRemove={onRemovePlant}
         reducedMotion={reducedMotion}
         isNight={isNight}
+        tempo={tempo}
+        removeMode={removeMode}
       />
 
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8 sm:pt-8">
@@ -205,6 +341,115 @@ export function GardenExperience() {
       </section>
 
       <aside className="glass-panel absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] left-1/2 z-10 w-[min(92vw,390px)] -translate-x-1/2 rounded-[1.4rem] px-4 py-3.5 sm:bottom-8 sm:left-8 sm:w-[330px] sm:translate-x-0 sm:px-5 sm:py-4">
+        <div className="pointer-events-auto absolute bottom-full left-0 right-0 mb-2">
+          <div
+            id="garden-sound-controls"
+            className={`glass-panel mb-2 grid-cols-2 gap-3 rounded-2xl px-3 py-2.5 ${
+              showSoundControls ? "grid" : "hidden"
+            }`}
+          >
+            <label className="min-w-0 text-[11px] text-slate-200/80">
+              <span className="mb-1 flex justify-between gap-2">
+                <span>Volume</span>
+                <output>{volume}%</output>
+              </span>
+              <input
+                type="range"
+                aria-label="Garden volume"
+                min="0"
+                max="100"
+                step="1"
+                value={volume}
+                onChange={(event) => changeVolume(Number(event.currentTarget.value))}
+                className="w-full accent-lime-200"
+              />
+            </label>
+            <label className="min-w-0 text-[11px] text-slate-200/80">
+              <span className="mb-1 flex justify-between gap-2">
+                <span>Tempo</span>
+                <output>{tempo} BPM</output>
+              </span>
+              <input
+                type="range"
+                aria-label="Garden tempo"
+                min={MIN_TEMPO}
+                max={MAX_TEMPO}
+                step="1"
+                value={tempo}
+                onChange={(event) => changeTempo(Number(event.currentTarget.value))}
+                className="w-full accent-lime-200"
+              />
+            </label>
+            <p className="col-span-2 text-[10px] text-slate-300/60">
+              Shortcuts: Ctrl/⌘ Z undo · M mute
+            </p>
+          </div>
+          <div
+            className="glass-panel flex items-center justify-between gap-1 rounded-2xl p-1.5"
+            role="group"
+            aria-label="Garden controls"
+          >
+            <button
+              type="button"
+              onClick={undoLastChange}
+              disabled={!canUndo}
+              aria-label="Undo last change (Control or Command+Z)"
+              aria-keyshortcuts="Control+Z Meta+Z"
+              title="Undo last change · Ctrl/⌘ Z"
+              className="min-h-9 flex-1 rounded-xl px-1.5 text-[11px] text-slate-200/85 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              ↶ Undo
+            </button>
+            <button
+              type="button"
+              onClick={toggleRemoveMode}
+              aria-pressed={removeMode}
+              aria-label={removeMode ? "Stop removing plants" : "Remove a plant"}
+              title={removeMode ? "Return to planting" : "Tap a plant to remove it"}
+              className={`min-h-9 flex-1 rounded-xl px-1.5 text-[11px] transition ${
+                removeMode
+                  ? "bg-rose-200/20 text-rose-100"
+                  : "text-slate-200/85 hover:bg-white/10"
+              }`}
+            >
+              {removeMode ? "Done" : "Remove"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsClearConfirmOpen(true)}
+              disabled={plants.length === 0}
+              aria-label="Clear garden"
+              title="Clear garden"
+              className="min-h-9 flex-1 rounded-xl px-1.5 text-[11px] text-slate-200/85 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-pressed={isMuted}
+              aria-label={isMuted ? "Unmute garden (M)" : "Mute garden (M)"}
+              aria-keyshortcuts="M"
+              title={isMuted ? "Unmute garden · M" : "Mute garden · M"}
+              className={`min-h-9 flex-1 rounded-xl px-1.5 text-[11px] transition ${
+                isMuted ? "bg-white/15 text-white" : "text-slate-200/85 hover:bg-white/10"
+              }`}
+            >
+              {isMuted ? "Unmute" : "Mute"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSoundControls((open) => !open)}
+              aria-expanded={showSoundControls}
+              aria-controls="garden-sound-controls"
+              aria-label={showSoundControls ? "Hide sound controls" : "Show sound controls"}
+              title="Volume and tempo"
+              className="min-h-9 flex-1 rounded-xl px-1.5 text-[11px] text-slate-200/85 transition hover:bg-white/10"
+            >
+              Tune
+            </button>
+          </div>
+        </div>
         <div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="Choose a seed">
           {PLANT_SPECIES.map((species) => {
             const { title: label, glyph } = SEED_DETAILS[species];
@@ -245,9 +490,11 @@ export function GardenExperience() {
         </div>
         <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
           <p className="text-xs leading-relaxed text-slate-200/75">
-            Tap the island to plant
+            {removeMode ? "Tap a plant to remove it" : "Tap the island to plant"}
             <span className="hidden sm:inline"> · </span>
-            <span className="block sm:inline">each flower finds its own note</span>
+            <span className="block sm:inline">
+              {removeMode ? "undo is always available" : "each seed finds its own note"}
+            </span>
           </p>
           <button
             type="button"
@@ -264,7 +511,50 @@ export function GardenExperience() {
         >
           {currentStep === null ? "Loop waiting" : `Loop step ${currentStep + 1} / 32`}
         </p>
+        {gardenNotice && (
+          <p
+            role="status"
+            className="mt-2 rounded-xl border border-lime-100/10 bg-slate-950/25 px-3 py-2 text-xs leading-relaxed text-lime-50/90"
+          >
+            {gardenNotice}
+          </p>
+        )}
       </aside>
+
+      {isClearConfirmOpen && (
+        <div className="absolute inset-0 z-30 grid place-items-center bg-slate-950/55 px-5 backdrop-blur-sm">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-garden-title"
+            className="glass-panel w-full max-w-sm rounded-3xl p-5"
+          >
+            <h2 id="clear-garden-title" className="font-serif text-xl text-white">
+              Let the garden rest?
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-200/75">
+              This clears all {plants.length} plants. You can undo it afterward.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setIsClearConfirmOpen(false)}
+                className="rounded-full border border-white/15 px-4 py-2 text-sm text-slate-100/80 transition hover:bg-white/10"
+              >
+                Keep garden
+              </button>
+              <button
+                type="button"
+                onClick={confirmClear}
+                className="rounded-full bg-rose-200/90 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-rose-100"
+              >
+                Clear it
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       <p className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
@@ -273,7 +563,7 @@ export function GardenExperience() {
         <p className="text-[10px] uppercase tracking-[0.24em] text-slate-300/45">
           {isNight ? "Dusk garden" : "Daylight garden"}
         </p>
-        <p className="mt-1 text-xs text-slate-300/65">Eight bars · 84 bpm · pentatonic</p>
+        <p className="mt-1 text-xs text-slate-300/65">Eight bars · {tempo} bpm · pentatonic</p>
       </div>
     </main>
   );

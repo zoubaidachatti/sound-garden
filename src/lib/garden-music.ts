@@ -6,6 +6,8 @@ export const MAX_PLANTS = 12;
 export const MAX_SIMULTANEOUS_VOICES = 4;
 export const MAX_VOICES_PER_STEP = MAX_SIMULTANEOUS_VOICES;
 export const DEFAULT_TEMPO = 84;
+export const MIN_TEMPO = 60;
+export const MAX_TEMPO = 120;
 
 export const PLANT_SPECIES = ["bell", "reed", "mushroom", "grass"] as const;
 export type PlantSpecies = (typeof PLANT_SPECIES)[number];

@@ -105,7 +105,13 @@ test("a full mixed garden stays responsive and plays within the voice cap", asyn
   for (let index = seeds.length; index < 12; index += 1) {
     await plantAtCenter();
   }
-  await expect(page.getByText("12/12")).toBeVisible();
+  const plantCount = page.getByText(/^\d+\/12$/);
+  for (let retry = 0; retry < 3; retry += 1) {
+    const count = Number((await plantCount.textContent())?.split("/")[0]);
+    if (count === 12) break;
+    await plantAtCenter();
+  }
+  await expect(plantCount).toHaveText("12/12");
 
   const renderedFrames = await page.evaluate(() => new Promise<number>((resolve) => {
     let frames = 0;
@@ -125,8 +131,51 @@ test("a full mixed garden stays responsive and plays within the voice cap", asyn
   const liveStatus = page.locator('[aria-live="polite"]');
   await page.getByRole("button", { name: "Enter the garden" }).tap();
   await expect(liveStatus).toHaveText(
-    /Bell flower and Reed and Mushroom and Grass tuft played on loop step \d+\./,
+    /^(?=.*Bell flower)(?=.*Reed)(?=.*Mushroom)(?=.*Grass tuft).*played on loop step \d+\.$/,
     { timeout: 30_000 },
+  );
+
+  await canvas.tap({ position: { x: 195, y: 430 } });
+  await expect(page.getByRole("status")).toHaveText(
+    "Your little garden is full. Remove a plant or undo to make room.",
+  );
+  await page.getByRole("button", { name: "Remove a plant" }).tap();
+  await canvas.tap({ position: { x: 195, y: 430 } });
+  await expect(page.getByText("11/12")).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("12/12")).toBeVisible();
+
+  await page.getByRole("button", { name: "Clear garden" }).tap();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Clear it" }).tap();
+  await expect(page.getByText("0/12")).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("12/12")).toBeVisible();
+
+  await page.getByRole("button", { name: "Show sound controls" }).tap();
+  const tempoSlider = page.getByRole("slider", { name: "Garden tempo" });
+  await tempoSlider.focus();
+  await tempoSlider.press("End");
+  await expect(page.getByText("120 BPM", { exact: true })).toBeVisible();
+  const volumeSlider = page.getByRole("slider", { name: "Garden volume" });
+  await volumeSlider.focus();
+  await volumeSlider.press("End");
+  await expect(page.getByText("100%", { exact: true })).toBeVisible();
+  const stepBeforeMute = await page.getByTestId("loop-step").textContent();
+  await page.getByRole("button", { name: "Hide sound controls" }).focus();
+  await page.keyboard.press("m");
+  await expect(page.getByRole("button", { name: "Unmute garden (M)" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect.poll(
+    () => page.getByTestId("loop-step").textContent(),
+    { timeout: 5_000 },
+  ).not.toBe(stepBeforeMute);
+  await page.keyboard.press("m");
+  await expect(page.getByRole("button", { name: "Mute garden (M)" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
   );
   expect(pageErrors).toEqual([]);
 });

@@ -8,7 +8,6 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { useGardenStore } from "@/lib/garden-store";
 import type { GardenPlant } from "@/lib/garden-store";
 import {
-  DEFAULT_TEMPO,
   MAX_PLANTS,
   MAX_VOICES_PER_STEP,
   loopTurnForStep,
@@ -24,8 +23,12 @@ export type GardenVisualRuntime = {
 type GardenSceneProps = {
   runtime: GardenVisualRuntime;
   onPlant: (plant: GardenPlant) => void;
+  onGardenFull: () => void;
+  onRemove: (id: string) => void;
   reducedMotion: boolean;
   isNight: boolean;
+  tempo: number;
+  removeMode: boolean;
 };
 
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
@@ -47,8 +50,12 @@ function getServerCoarsePointerPreference() {
 export function GardenScene({
   runtime,
   onPlant,
+  onGardenFull,
+  onRemove,
   reducedMotion,
   isNight,
+  tempo,
+  removeMode,
 }: GardenSceneProps) {
   const plants = useGardenStore((state) => state.plants);
   const plantAt = useGardenStore((state) => state.plantAt);
@@ -61,9 +68,24 @@ export function GardenScene({
   const handleGroundTap = useCallback((event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
     const { x, z } = event.point;
+    if (removeMode) {
+      let nearestPlant: GardenPlant | null = null;
+      let nearestDistance = Infinity;
+      for (const plant of plants) {
+        const distance = Math.hypot(plant.x - x, plant.z - z);
+        if (distance < nearestDistance) {
+          nearestPlant = plant;
+          nearestDistance = distance;
+        }
+      }
+      if (nearestPlant && nearestDistance <= 0.9) onRemove(nearestPlant.id);
+      return;
+    }
+
     const plant = plantAt(x, z);
     if (plant) onPlant(plant);
-  }, [onPlant, plantAt]);
+    else onGardenFull();
+  }, [onGardenFull, onPlant, onRemove, plantAt, plants, removeMode]);
 
   return (
     <div className="garden-canvas absolute inset-0" data-testid="garden-canvas">
@@ -81,6 +103,7 @@ export function GardenScene({
           onGroundTap={handleGroundTap}
           reducedMotion={reducedMotion}
           isNight={isNight}
+          tempo={tempo}
         />
       </Canvas>
     </div>
@@ -93,6 +116,7 @@ type SceneContentsProps = {
   onGroundTap: (event: ThreeEvent<MouseEvent>) => void;
   reducedMotion: boolean;
   isNight: boolean;
+  tempo: number;
 };
 
 const PARTICLES_PER_NOTE = 6;
@@ -126,10 +150,12 @@ function SceneContents({
   onGroundTap,
   reducedMotion,
   isNight,
+  tempo,
 }: SceneContentsProps) {
   const playhead = useRef<Object3D>(null);
   const previousStep = useRef(-1);
   const stepStartedAt = useRef(0);
+  const previousTempo = useRef(tempo);
   const sceneWidth = useThree((state) => state.size.width);
   const bellFlowers = useMemo(
     () => plants.filter((plant) => plant.species === "bell"),
@@ -154,10 +180,19 @@ function SceneContents({
     if (runtime.step !== previousStep.current) {
       previousStep.current = runtime.step;
       stepStartedAt.current = state.clock.elapsedTime;
+      previousTempo.current = tempo;
+    } else if (tempo !== previousTempo.current) {
+      const progress = stepProgress(
+        state.clock.elapsedTime,
+        stepStartedAt.current,
+        previousTempo.current,
+      );
+      stepStartedAt.current = state.clock.elapsedTime - progress * (60 / tempo);
+      previousTempo.current = tempo;
     }
     if (reducedMotion) return;
 
-    const progress = stepProgress(state.clock.elapsedTime, stepStartedAt.current, DEFAULT_TEMPO);
+    const progress = stepProgress(state.clock.elapsedTime, stepStartedAt.current, tempo);
     const turns = loopTurnForStep(runtime.step, progress);
     ring.rotation.y = -turns * Math.PI * 2;
     ring.position.y = 0.22 + Math.sin(state.clock.elapsedTime * 1.8) * 0.018;
@@ -434,15 +469,27 @@ function BellFlowerGardenVisuals({
 
   return (
     <>
-      <instancedMesh ref={stems} args={[undefined, undefined, caps]} frustumCulled={false}>
+      <instancedMesh
+        ref={stems}
+        args={[undefined, undefined, caps]}
+        frustumCulled={false}
+      >
         <cylinderGeometry args={[0.035, 0.07, 1, 8]} />
         <meshStandardMaterial color="#568469" roughness={0.86} />
       </instancedMesh>
-      <instancedMesh ref={leaves} args={[undefined, undefined, caps * 2]} frustumCulled={false}>
+      <instancedMesh
+        ref={leaves}
+        args={[undefined, undefined, caps * 2]}
+        frustumCulled={false}
+      >
         <sphereGeometry args={[1, 12, 8]} />
         <meshStandardMaterial color="#79a07a" roughness={0.84} />
       </instancedMesh>
-      <instancedMesh ref={bells} args={[undefined, undefined, caps]} frustumCulled={false}>
+      <instancedMesh
+        ref={bells}
+        args={[undefined, undefined, caps]}
+        frustumCulled={false}
+      >
         <sphereGeometry args={[0.34, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.82]} />
         <meshStandardMaterial
           color="#d7b4d7"
@@ -451,11 +498,19 @@ function BellFlowerGardenVisuals({
           roughness={0.48}
         />
       </instancedMesh>
-      <instancedMesh ref={rims} args={[undefined, undefined, caps]} frustumCulled={false}>
+      <instancedMesh
+        ref={rims}
+        args={[undefined, undefined, caps]}
+        frustumCulled={false}
+      >
         <torusGeometry args={[0.265, 0.055, 8, 24]} />
         <meshStandardMaterial color="#eddaea" roughness={0.48} />
       </instancedMesh>
-      <instancedMesh ref={centers} args={[undefined, undefined, caps]} frustumCulled={false}>
+      <instancedMesh
+        ref={centers}
+        args={[undefined, undefined, caps]}
+        frustumCulled={false}
+      >
         <sphereGeometry args={[0.07, 12, 8]} />
         <meshStandardMaterial color="#e8d49f" emissive="#b39a69" emissiveIntensity={0.25} />
       </instancedMesh>

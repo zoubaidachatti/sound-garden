@@ -4,8 +4,12 @@ import { useGardenStore } from "./garden-store";
 
 describe("garden store", () => {
   beforeEach(() => {
-    useGardenStore.getState().clear();
-    useGardenStore.getState().selectSpecies("bell");
+    useGardenStore.setState({
+      plants: [],
+      history: [],
+      canUndo: false,
+      selectedSpecies: "bell",
+    });
   });
 
   it("adds a flower with its pitch and loop step from its position", () => {
@@ -53,5 +57,22 @@ describe("garden store", () => {
     useGardenStore.getState().clear();
 
     expect(useGardenStore.getState().plants).toEqual([]);
+  });
+
+  it("undoes removals and restores a cleared garden", () => {
+    const store = useGardenStore.getState();
+    const flower = store.addBellFlower(1, 0, "flower-test");
+    expect(store.removePlant("flower-test")).toEqual(flower);
+    expect(useGardenStore.getState().plants).toEqual([]);
+    useGardenStore.getState().undo();
+    expect(useGardenStore.getState().plants).toEqual([flower]);
+
+    useGardenStore.getState().clear();
+    expect(useGardenStore.getState().plants).toEqual([]);
+    useGardenStore.getState().undo();
+    expect(useGardenStore.getState().plants).toEqual([flower]);
+    useGardenStore.getState().undo();
+    expect(useGardenStore.getState().plants).toEqual([]);
+    expect(useGardenStore.getState().canUndo).toBe(false);
   });
 });
