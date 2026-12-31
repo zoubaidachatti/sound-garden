@@ -6,6 +6,9 @@ export const MAX_PLANTS = 12;
 export const MAX_VOICES_PER_STEP = 4;
 export const DEFAULT_TEMPO = 84;
 
+export const PLANT_SPECIES = ["bell", "reed"] as const;
+export type PlantSpecies = (typeof PLANT_SPECIES)[number];
+
 // C major pentatonic, spanning almost two octaves.
 export const PENTATONIC_MIDI = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84] as const;
 
@@ -77,7 +80,12 @@ export function midiToFrequency(midi: number): number {
   return 440 * 2 ** ((midi - 69) / 12);
 }
 
-export type StepPlant = PlantCoordinates & { midi: number; step: number; id: string };
+export type StepPlant = PlantCoordinates & {
+  id: string;
+  midi: number;
+  step: number;
+  species: PlantSpecies;
+};
 
 export function plantsForStep(
   plants: readonly StepPlant[],

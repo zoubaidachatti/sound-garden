@@ -65,6 +65,7 @@ describe("loop timing", () => {
       z: 0,
       midi: 60 as const,
       step: 4,
+      species: "bell" as const,
     }));
 
     expect(plantsForStep(plants, 4)).toHaveLength(4);

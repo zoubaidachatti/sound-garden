@@ -5,13 +5,22 @@ import { useGardenStore } from "./garden-store";
 describe("garden store", () => {
   beforeEach(() => {
     useGardenStore.getState().clear();
+    useGardenStore.getState().selectSpecies("bell");
   });
 
   it("adds a flower with its pitch and loop step from its position", () => {
     const flower = useGardenStore.getState().addBellFlower(0, 2, "flower-test");
 
-    expect(flower).toMatchObject({ id: "flower-test", midi: 72, step: 8 });
+    expect(flower).toMatchObject({ id: "flower-test", species: "bell", midi: 72, step: 8 });
     expect(useGardenStore.getState().plants).toEqual([flower]);
+  });
+
+  it("plants the currently selected species", () => {
+    useGardenStore.getState().selectSpecies("reed");
+    const reed = useGardenStore.getState().plantAt(2, 0, "reed-test");
+
+    expect(reed).toMatchObject({ id: "reed-test", species: "reed", midi: 72, step: 0 });
+    expect(useGardenStore.getState().plants).toEqual([reed]);
   });
 
   it("keeps the island bounded and limits the total plant count", () => {

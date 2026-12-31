@@ -4,8 +4,10 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { startGardenAudio } from "@/lib/garden-audio";
 import type { GardenAudioEngine } from "@/lib/garden-audio";
-import { MAX_PLANTS } from "@/lib/garden-music";
+import { MAX_PLANTS, PLANT_SPECIES } from "@/lib/garden-music";
+import type { PlantSpecies } from "@/lib/garden-music";
 import { useGardenStore } from "@/lib/garden-store";
+import type { GardenPlant } from "@/lib/garden-store";
 import type { GardenVisualRuntime } from "./garden-scene";
 
 const GardenScene = dynamic(
@@ -31,10 +33,13 @@ function getServerMotionPreference() {
 
 export function GardenExperience() {
   const plants = useGardenStore((state) => state.plants);
+  const selectedSpecies = useGardenStore((state) => state.selectedSpecies);
+  const selectSpecies = useGardenStore((state) => state.selectSpecies);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [announcement, setAnnouncement] = useState("Your garden is ready to grow.");
   const [currentStep, setCurrentStep] = useState<number | null>(null);
+  const [isNight, setIsNight] = useState(true);
   const systemReducedMotion = useSyncExternalStore(
     subscribeToMotionPreference,
     getMotionPreference,
@@ -50,17 +55,24 @@ export function GardenExperience() {
 
   useEffect(() => () => audioEngine?.dispose(), [audioEngine]);
 
-  const onPlant = useCallback((plant: { step: number }) => {
+  const onPlant = useCallback((plant: GardenPlant) => {
     const count = useGardenStore.getState().plants.length;
+    const speciesName = plant.species === "reed" ? "Reed" : "Bell flower";
+    const plantCountLabel = count === 1 ? "1 plant in the garden" : `${count} plants in the garden`;
     setAnnouncement(
-      `${count} ${count === 1 ? "bell flower" : "bell flowers"} planted on loop step ${plant.step + 1}.`,
+      `${speciesName} planted on loop step ${plant.step + 1}. ${plantCountLabel}.`,
     );
   }, []);
 
-  const onPlaybackStep = useCallback((step: number, plantIds: readonly string[]) => {
+  const onPlaybackStep = useCallback((
+    step: number,
+    plantIds: readonly string[],
+    species: readonly PlantSpecies[],
+  ) => {
     setCurrentStep(step);
     if (plantIds.length > 0) {
-      setAnnouncement(`Bell flower played on loop step ${step + 1}.`);
+      const playedNames = species.map((item) => item === "reed" ? "Reed" : "Bell flower");
+      setAnnouncement(`${playedNames.join(" and ")} played on loop step ${step + 1}.`);
     }
   }, []);
 
@@ -70,11 +82,12 @@ export function GardenExperience() {
     try {
       const engine = await startGardenAudio({
         readPlants: () => useGardenStore.getState().plants,
-        onDraw: ({ step, plantIds }) => {
+        mood: isNight ? "night" : "day",
+        onDraw: ({ step, plantIds, species }) => {
           visualRuntime.step = step;
           visualRuntime.activePlantIds.clear();
           plantIds.forEach((id) => visualRuntime.activePlantIds.add(id));
-          onPlaybackStep(step, plantIds);
+          onPlaybackStep(step, plantIds, species);
         },
       });
       setAudioEngine(engine);
@@ -85,14 +98,31 @@ export function GardenExperience() {
     } finally {
       setIsStarting(false);
     }
-  }, [isPlaying, isStarting, onPlaybackStep, visualRuntime]);
+  }, [isNight, isPlaying, isStarting, onPlaybackStep, visualRuntime]);
 
   const toggleMotion = useCallback(() => {
     setMotionOverride(!reducedMotion);
   }, [reducedMotion]);
 
+  const toggleDayNight = useCallback(() => {
+    const nextIsNight = !isNight;
+    setIsNight(nextIsNight);
+    audioEngine?.setMood(nextIsNight ? "night" : "day");
+  }, [audioEngine, isNight]);
+
+  const selectedSeed = selectedSpecies === "reed"
+    ? { title: "Reed", description: "A soft, drifting pad", glyph: "⌁" }
+    : { title: "Bell flower", description: "A warm, delicate chime", glyph: "❀" };
+
   return (
-    <main className="relative isolate h-[100dvh] min-h-[560px] w-full overflow-hidden">
+    <main
+      className="relative isolate h-[100dvh] min-h-[560px] w-full overflow-hidden transition-colors duration-1000"
+      style={{
+        background: isNight
+          ? "radial-gradient(ellipse at 50% 42%, rgba(73,108,135,.34), transparent 43%), radial-gradient(ellipse at 48% 78%, rgba(87,93,131,.22), transparent 39%), linear-gradient(160deg,#182840 0%,#111a30 53%,#201e39 100%)"
+          : "radial-gradient(ellipse at 50% 38%, rgba(237,213,172,.35), transparent 46%), radial-gradient(ellipse at 48% 78%, rgba(123,154,149,.22), transparent 42%), linear-gradient(160deg,#455e6c 0%,#60736f 53%,#9c887b 100%)",
+      }}
+    >
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-0 opacity-60"
@@ -105,6 +135,7 @@ export function GardenExperience() {
         runtime={visualRuntime}
         onPlant={onPlant}
         reducedMotion={reducedMotion}
+        isNight={isNight}
       />
 
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8 sm:pt-8">
@@ -120,6 +151,15 @@ export function GardenExperience() {
           </div>
         </div>
         <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleDayNight}
+            aria-label={isNight ? "Switch to daylight" : "Switch to night"}
+            title={isNight ? "Switch to daylight" : "Switch to night"}
+            className="grid size-9 place-items-center rounded-full border border-white/15 bg-slate-950/25 text-base text-[#f4ddbc] transition hover:bg-white/10"
+          >
+            <span aria-hidden="true">{isNight ? "☼" : "☾"}</span>
+          </button>
           <button
             type="button"
             onClick={toggleMotion}
@@ -152,15 +192,39 @@ export function GardenExperience() {
       </section>
 
       <aside className="glass-panel absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] left-1/2 z-10 w-[min(92vw,390px)] -translate-x-1/2 rounded-[1.4rem] px-4 py-3.5 sm:bottom-8 sm:left-8 sm:w-[330px] sm:translate-x-0 sm:px-5 sm:py-4">
+        <div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="Choose a seed">
+          {PLANT_SPECIES.map((species) => {
+            const label = species === "reed" ? "Reed" : "Bell flower";
+            const glyph = species === "reed" ? "⌁" : "❀";
+            const isSelected = selectedSpecies === species;
+            return (
+              <button
+                key={species}
+                type="button"
+                onClick={() => selectSpecies(species)}
+                aria-label={`Select ${label} seed`}
+                aria-pressed={isSelected}
+                className={`flex min-h-9 items-center justify-center gap-2 rounded-xl border px-2 text-xs transition ${
+                  isSelected
+                    ? "border-lime-100/35 bg-lime-100/10 text-lime-50"
+                    : "border-white/8 bg-white/[0.025] text-slate-300/70 hover:bg-white/[0.07]"
+                }`}
+              >
+                <span aria-hidden="true" className="text-sm">{glyph}</span>
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="relative grid size-11 shrink-0 place-items-center rounded-2xl border border-fuchsia-100/20 bg-fuchsia-200/10">
-              <span aria-hidden="true" className="text-2xl leading-none">❀</span>
+              <span aria-hidden="true" className="text-2xl leading-none">{selectedSeed.glyph}</span>
               <span className="absolute -bottom-1 -right-1 size-3 rounded-full border-2 border-[#17243a] bg-lime-200" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-medium text-white">Bell flower</p>
-              <p className="mt-0.5 truncate text-xs text-slate-300/75">A warm, delicate chime</p>
+              <p className="text-sm font-medium text-white">{selectedSeed.title}</p>
+              <p className="mt-0.5 truncate text-xs text-slate-300/75">{selectedSeed.description}</p>
             </div>
           </div>
           <span className="shrink-0 rounded-full bg-white/7 px-2.5 py-1 text-[11px] tabular-nums text-slate-200/80">
@@ -194,8 +258,10 @@ export function GardenExperience() {
         {announcement}
       </p>
       <div className="pointer-events-none absolute bottom-7 right-8 z-10 hidden text-right sm:block">
-        <p className="text-[10px] uppercase tracking-[0.24em] text-slate-300/45">Eight-bar garden loop</p>
-        <p className="mt-1 text-xs text-slate-300/65">84 bpm · pentatonic</p>
+        <p className="text-[10px] uppercase tracking-[0.24em] text-slate-300/45">
+          {isNight ? "Dusk garden" : "Daylight garden"}
+        </p>
+        <p className="mt-1 text-xs text-slate-300/65">Eight bars · 84 bpm · pentatonic</p>
       </div>
     </main>
   );
