@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import {
+  LOOP_STEPS,
+  PENTATONIC_MIDI,
+  loopTurnForStep,
+  midiToFrequency,
+  nextLoopStep,
+  plantsForStep,
+  positionToMusic,
+  stepProgress,
+  stepToTransportPosition,
+} from "./garden-music";
+
+describe("positionToMusic", () => {
+  it("maps distance from center to notes in the pentatonic scale", () => {
+    const center = positionToMusic({ x: 0, z: 0 });
+    const halfway = positionToMusic({ x: 2, z: 0 });
+    const edge = positionToMusic({ x: 4, z: 0 });
+
+    expect(center.midi).toBe(PENTATONIC_MIDI[0]);
+    expect(halfway.midi).toBe(PENTATONIC_MIDI[5]);
+    expect(edge.midi).toBe(PENTATONIC_MIDI.at(-1));
+    expect(PENTATONIC_MIDI).toContain(halfway.midi);
+  });
+
+  it("maps the angle around the center to all 32 loop steps", () => {
+    expect(positionToMusic({ x: 2, z: 0 }).step).toBe(0);
+    expect(positionToMusic({ x: 0, z: 2 }).step).toBe(8);
+    expect(positionToMusic({ x: -2, z: 0 }).step).toBe(16);
+    expect(positionToMusic({ x: 0, z: -2 }).step).toBe(24);
+  });
+
+  it("clamps positions outside the island to the highest scale note", () => {
+    expect(positionToMusic({ x: 8, z: 0 }).midi).toBe(PENTATONIC_MIDI.at(-1));
+  });
+});
+
+describe("loop timing", () => {
+  it("converts steps to Tone transport positions and wraps at eight bars", () => {
+    expect(stepToTransportPosition(0)).toBe("0:0:0");
+    expect(stepToTransportPosition(7)).toBe("1:3:0");
+    expect(stepToTransportPosition(31)).toBe("7:3:0");
+    expect(stepToTransportPosition(LOOP_STEPS)).toBe("0:0:0");
+    expect(nextLoopStep(31)).toBe(0);
+  });
+
+  it("interpolates a visual playhead using the beat duration", () => {
+    expect(stepProgress(1, 0, 60)).toBe(1);
+    expect(stepProgress(0.5, 0, 120)).toBe(1);
+    expect(stepProgress(0.125, 0, 120)).toBe(0.25);
+    expect(loopTurnForStep(7, 0.5)).toBe(7.5 / LOOP_STEPS);
+    expect(loopTurnForStep(31, 1)).toBe(1);
+  });
+
+  it("converts MIDI notes to audible frequencies in hertz", () => {
+    expect(midiToFrequency(60)).toBeCloseTo(261.63, 1);
+    expect(midiToFrequency(69)).toBe(440);
+    expect(midiToFrequency(84)).toBeCloseTo(1046.5, 0);
+  });
+
+  it("limits simultaneous plants to the voice budget", () => {
+    const plants = Array.from({ length: 6 }, (_, index) => ({
+      id: `flower-${index}`,
+      x: 1,
+      z: 0,
+      midi: 60 as const,
+      step: 4,
+    }));
+
+    expect(plantsForStep(plants, 4)).toHaveLength(4);
+    expect(plantsForStep(plants, 5)).toHaveLength(0);
+  });
+});

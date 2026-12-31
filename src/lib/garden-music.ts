@@ -1,0 +1,88 @@
+export const ISLAND_RADIUS = 4;
+export const LOOP_BARS = 8;
+export const STEPS_PER_BAR = 4;
+export const LOOP_STEPS = LOOP_BARS * STEPS_PER_BAR;
+export const MAX_PLANTS = 12;
+export const MAX_VOICES_PER_STEP = 4;
+export const DEFAULT_TEMPO = 84;
+
+// C major pentatonic, spanning almost two octaves.
+export const PENTATONIC_MIDI = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84] as const;
+
+export type PlantCoordinates = {
+  x: number;
+  z: number;
+};
+
+export type PlantMusicPosition = {
+  midi: (typeof PENTATONIC_MIDI)[number];
+  step: number;
+};
+
+const TAU = Math.PI * 2;
+
+function wrap(value: number, length: number): number {
+  return ((value % length) + length) % length;
+}
+
+/**
+ * Distance from the island center selects a pentatonic pitch; angle selects
+ * one of 32 quarter-note positions across an eight-bar loop.
+ */
+export function positionToMusic(
+  { x, z }: PlantCoordinates,
+  radius = ISLAND_RADIUS,
+): PlantMusicPosition {
+  const safeRadius = Math.max(radius, Number.EPSILON);
+  const rawDistance = Math.hypot(x, z);
+  const distance = Math.min(rawDistance / safeRadius, 1);
+  const noteIndex = Math.round(distance * (PENTATONIC_MIDI.length - 1));
+  const angle = wrap(Math.atan2(z, x), TAU);
+  const step = rawDistance < 0.25
+    ? 0
+    : Math.floor((angle / TAU) * LOOP_STEPS) % LOOP_STEPS;
+
+  return { midi: PENTATONIC_MIDI[noteIndex], step };
+}
+
+/** Convert an eight-bar loop step to Tone.Transport's bar:beat:sixteenth form. */
+export function stepToTransportPosition(step: number): string {
+  const safeStep = wrap(Math.floor(step), LOOP_STEPS);
+  const bar = Math.floor(safeStep / STEPS_PER_BAR);
+  const beat = safeStep % STEPS_PER_BAR;
+
+  return `${bar}:${beat}:0`;
+}
+
+export function nextLoopStep(step: number): number {
+  return wrap(Math.floor(step) + 1, LOOP_STEPS);
+}
+
+export function stepProgress(
+  elapsedSeconds: number,
+  stepStartedAtSeconds: number,
+  tempo = DEFAULT_TEMPO,
+): number {
+  const beatDuration = 60 / Math.max(1, tempo);
+  return Math.max(0, Math.min((elapsedSeconds - stepStartedAtSeconds) / beatDuration, 1));
+}
+
+export function loopTurnForStep(step: number, progress = 0): number {
+  const safeProgress = Math.max(0, Math.min(progress, 1));
+  return (wrap(Math.floor(step), LOOP_STEPS) + safeProgress) / LOOP_STEPS;
+}
+
+/** Convert MIDI pitch numbers to hertz for Tone instruments. */
+export function midiToFrequency(midi: number): number {
+  return 440 * 2 ** ((midi - 69) / 12);
+}
+
+export type StepPlant = PlantCoordinates & { midi: number; step: number; id: string };
+
+export function plantsForStep(
+  plants: readonly StepPlant[],
+  step: number,
+  maxVoices = MAX_VOICES_PER_STEP,
+): readonly StepPlant[] {
+  return plants.filter((plant) => plant.step === step).slice(0, maxVoices);
+}

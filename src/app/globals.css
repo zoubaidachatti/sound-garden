@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --ink: #edf2e8;
+  --muted: #a7b5b5;
+  --glass: rgb(16 28 45 / 72%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  min-width: 320px;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse at 50% 42%, rgb(73 108 135 / 34%), transparent 43%),
+    radial-gradient(ellipse at 48% 78%, rgb(87 93 131 / 22%), transparent 39%),
+    linear-gradient(160deg, #182840 0%, #111a30 53%, #201e39 100%);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  color: #17243b;
+  background: #d3f0b5;
+}
+
+.garden-canvas canvas {
+  display: block;
+  touch-action: manipulation;
+}
+
+.glass-panel {
+  border: 1px solid rgb(228 237 225 / 13%);
+  background: var(--glass);
+  box-shadow: 0 16px 55px rgb(3 8 20 / 24%), inset 0 1px rgb(255 255 255 / 5%);
+  backdrop-filter: blur(18px);
+}
+
+.soft-glow {
+  box-shadow: 0 0 38px rgb(190 236 173 / 20%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
