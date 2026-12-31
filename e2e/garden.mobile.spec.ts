@@ -7,8 +7,13 @@ test.use({
   hasTouch: true,
 });
 
+async function chooseClassicLoop(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: "Use classic loop" }).tap();
+}
+
 test("plant a flower on a phone-sized touch viewport and start its loop", async ({ page }) => {
   await page.goto("/");
+  await chooseClassicLoop(page);
 
   const canvas = page.locator('[data-testid="garden-canvas"] canvas');
   await expect(canvas).toBeVisible();
@@ -51,6 +56,7 @@ test("plant and hear the reed pad from the selected seed", async ({ page }) => {
     if (message.type() === "error") console.error("Browser console error:", message.text());
   });
   await page.goto("/");
+  await chooseClassicLoop(page);
 
   await page.getByRole("button", { name: "Select Reed seed" }).tap();
   const canvas = page.locator('[data-testid="garden-canvas"] canvas');
@@ -79,6 +85,7 @@ test("a full mixed garden stays responsive and plays within the voice cap", asyn
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto("/");
+  await chooseClassicLoop(page);
 
   const canvas = page.locator('[data-testid="garden-canvas"] canvas');
   await expect(canvas).toBeVisible();
@@ -266,4 +273,38 @@ test("shared garden not-found and load errors are announced", async ({ page }) =
   await expect(
     page.locator('[role="alert"]').filter({ hasText: "Too many gardens have been saved recently" }),
   ).toBeVisible();
+});
+
+test("ground drags guide the fireflies while taps still plant", async ({ page }) => {
+  await page.goto("/");
+  const canvasContainer = page.locator('[data-testid="garden-canvas"]');
+  const canvas = canvasContainer.locator("canvas");
+  await expect(canvasContainer).toHaveAttribute("data-garden-interactions-ready", "true");
+  await expect(page.getByRole("button", { name: "Use classic loop" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+
+  // Keep the gesture on the visible island, clear of the mobile controls panel.
+  await page.mouse.move(195, 350);
+  await page.mouse.down();
+  await page.mouse.move(225, 365, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.getByText("0/12")).toBeVisible();
+  await expect(
+    page.locator('[role="status"]').filter({ hasText: "fireflies are following your hand" }),
+  ).toBeVisible();
+
+  await canvas.tap({ position: { x: 195, y: 350 } });
+  await expect(page.getByText("1/12")).toBeVisible();
+  await page.getByRole("button", { name: "Use classic loop" }).tap();
+  await expect(page.getByRole("button", { name: "Use firefly swarm" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: "Use firefly swarm" }).tap();
+  await expect(page.getByRole("button", { name: "Use classic loop" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
 });

@@ -8,12 +8,14 @@ import {
   MAX_VOICES_PER_STEP,
   midiToFrequency,
   nextLoopStep,
+  plantsForLandings,
   plantsForStep,
   voiceBudget,
 } from "./garden-music";
 import type { PlantSpecies } from "./garden-music";
 
 export type GardenMood = "day" | "night";
+export type GardenPlaybackMode = "fireflies" | "loop";
 
 export type PlaybackTick = {
   step: number;
@@ -28,6 +30,7 @@ export type GardenAudioOptions = {
   tempo: number;
   volume: number;
   muted: boolean;
+  playbackMode: GardenPlaybackMode;
 };
 
 export type GardenAudioEngine = {
@@ -36,6 +39,8 @@ export type GardenAudioEngine = {
   setMuted: (muted: boolean) => void;
   setTempo: (tempo: number) => void;
   setVolume: (volume: number) => void;
+  setPlaybackMode: (mode: GardenPlaybackMode) => void;
+  queueLanding: (plantId: string) => void;
 };
 
 /**
@@ -43,7 +48,15 @@ export type GardenAudioEngine = {
  * for visuals; this module has no React or Three.js dependency.
  */
 export async function startGardenAudio(
-  { readPlants, onDraw, mood, tempo, volume, muted: startMuted }: GardenAudioOptions,
+  {
+    readPlants,
+    onDraw,
+    mood,
+    tempo,
+    volume,
+    muted: startMuted,
+    playbackMode: startingMode,
+  }: GardenAudioOptions,
 ): Promise<GardenAudioEngine> {
   const Tone = await import("tone");
   await Tone.start();
@@ -99,6 +112,8 @@ export async function startGardenAudio(
   let activeVoiceEnds: number[] = [];
   let muted = startMuted;
   let currentVolume = volume;
+  let playbackMode = startingMode;
+  let pendingLandings: string[] = [];
   const releaseVoices = () => {
     bellSynth.releaseAll();
     reedSynth.releaseAll();
@@ -108,15 +123,27 @@ export async function startGardenAudio(
   };
   const eventId = transport.scheduleRepeat((time) => {
     const safeStep = step;
-    const candidates = plantsForStep(readPlants(), safeStep, MAX_PLANTS, loopCount);
+    const plants = readPlants();
+    if (playbackMode === "fireflies") {
+      const currentPlantIds = new Set(plants.map((plant) => plant.id));
+      pendingLandings = pendingLandings.filter((id) => currentPlantIds.has(id));
+    }
+    const candidates = playbackMode === "loop"
+      ? plantsForStep(plants, safeStep, MAX_PLANTS, loopCount)
+      : plantsForLandings(plants, pendingLandings, MAX_PLANTS);
     let playing: readonly GardenPlant[] = [];
 
     if (muted || currentVolume === 0) {
       activeVoiceEnds = [];
+      pendingLandings = [];
     } else {
       const budget = voiceBudget(activeVoiceEnds, time, MAX_SIMULTANEOUS_VOICES);
       activeVoiceEnds = budget.activeUntil;
       playing = candidates.slice(0, budget.available);
+      if (playbackMode === "fireflies" && playing.length > 0) {
+        const playedIds = new Set(playing.map((plant) => plant.id));
+        pendingLandings = pendingLandings.filter((id) => !playedIds.has(id));
+      }
 
       for (const plant of playing) {
         const midi = plant.midi - (plant.species === "mushroom" ? 12 : 0);
@@ -185,6 +212,16 @@ export async function startGardenAudio(
       currentVolume = Math.max(0, Math.min(100, nextVolume));
       if (currentVolume === 0) releaseVoices();
       if (!muted) masterGain.gain.rampTo(currentVolume / 100, 0.05);
+    },
+    setPlaybackMode: (nextMode) => {
+      if (playbackMode === nextMode) return;
+      playbackMode = nextMode;
+      pendingLandings = [];
+      releaseVoices();
+    },
+    queueLanding: (plantId) => {
+      if (playbackMode !== "fireflies" || pendingLandings.includes(plantId)) return;
+      if (pendingLandings.length < MAX_PLANTS) pendingLandings.push(plantId);
     },
     dispose: () => {
       transport.clear(eventId);

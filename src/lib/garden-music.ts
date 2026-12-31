@@ -115,3 +115,25 @@ export function plantsForStep(
   const rotated = matching.slice(offset).concat(matching.slice(0, offset));
   return rotated.slice(0, maxVoices);
 }
+
+/** Resolve firefly landings in arrival order, ignoring stale or duplicate IDs. */
+export function plantsForLandings(
+  plants: readonly StepPlant[],
+  landingIds: readonly string[],
+  maxVoices = MAX_VOICES_PER_STEP,
+): readonly StepPlant[] {
+  if (maxVoices <= 0) return [];
+  const plantsById = new Map(plants.map((plant) => [plant.id, plant]));
+  const seen = new Set<string>();
+  const landed: StepPlant[] = [];
+
+  for (const id of landingIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const plant = plantsById.get(id);
+    if (plant) landed.push(plant);
+    if (landed.length >= maxVoices) break;
+  }
+
+  return landed;
+}

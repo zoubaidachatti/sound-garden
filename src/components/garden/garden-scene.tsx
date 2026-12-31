@@ -1,10 +1,25 @@
 "use client";
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { Color as ThreeColor, Matrix4, Object3D } from "three";
-import type { Color, InstancedMesh } from "three";
-import type { ThreeEvent } from "@react-three/fiber";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  Color as ThreeColor,
+  Matrix4,
+  Object3D,
+  Plane,
+  Raycaster,
+  Vector2,
+  Vector3,
+} from "three";
+import type { Camera, Color, InstancedMesh, MeshBasicMaterial, PointLight } from "three";
 import { useGardenStore } from "@/lib/garden-store";
 import type { GardenPlant } from "@/lib/garden-store";
 import {
@@ -15,9 +30,22 @@ import {
 } from "@/lib/garden-music";
 import { Bloom, EffectComposer } from "@react-three/postprocessing";
 
+type SwarmGuideTarget = {
+  x: number;
+  z: number;
+  dragging: boolean;
+  expiresAtMs: number;
+};
+
 export type GardenVisualRuntime = {
   step: number;
   activePlantIds: Set<string>;
+  lastHeardAtMs: number;
+};
+
+type GardenInteractionRuntime = {
+  guideTarget: SwarmGuideTarget | null;
+  activityUntilMs: number;
 };
 
 type GardenSceneProps = {
@@ -30,6 +58,9 @@ type GardenSceneProps = {
   tempo: number;
   removeMode: boolean;
   isInteractionDisabled: boolean;
+  playbackMode: "fireflies" | "loop";
+  onFireflyLand: (plantId: string) => void;
+  onSwarmGuided: () => void;
 };
 
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
@@ -58,40 +89,31 @@ export function GardenScene({
   tempo,
   removeMode,
   isInteractionDisabled,
+  playbackMode,
+  onFireflyLand,
+  onSwarmGuided,
 }: GardenSceneProps) {
   const plants = useGardenStore((state) => state.plants);
-  const plantAt = useGardenStore((state) => state.plantAt);
+  const [interactionReady, setInteractionReady] = useState(false);
+  const interaction = useRef<GardenInteractionRuntime>({
+    guideTarget: null,
+    activityUntilMs: 0,
+  });
+  const reportInteractionReady = useCallback((ready: boolean) => {
+    setInteractionReady(ready);
+  }, []);
   const coarsePointer = useSyncExternalStore(
     subscribeToCoarsePointer,
     getCoarsePointerPreference,
     getServerCoarsePointerPreference,
   );
 
-  const handleGroundTap = useCallback((event: ThreeEvent<MouseEvent>) => {
-    event.stopPropagation();
-    if (isInteractionDisabled) return;
-    const { x, z } = event.point;
-    if (removeMode) {
-      let nearestPlant: GardenPlant | null = null;
-      let nearestDistance = Infinity;
-      for (const plant of plants) {
-        const distance = Math.hypot(plant.x - x, plant.z - z);
-        if (distance < nearestDistance) {
-          nearestPlant = plant;
-          nearestDistance = distance;
-        }
-      }
-      if (nearestPlant && nearestDistance <= 0.9) onRemove(nearestPlant.id);
-      return;
-    }
-
-    const plant = plantAt(x, z);
-    if (plant) onPlant(plant);
-    else onGardenFull();
-  }, [isInteractionDisabled, onGardenFull, onPlant, onRemove, plantAt, plants, removeMode]);
-
   return (
-    <div className="garden-canvas absolute inset-0" data-testid="garden-canvas">
+    <div
+      className="garden-canvas absolute inset-0"
+      data-testid="garden-canvas"
+      data-garden-interactions-ready={interactionReady ? "true" : undefined}
+    >
       <Canvas
         dpr={coarsePointer ? 0.75 : [1, 1.45]}
         camera={{ position: [0, 7.7, 9.4], fov: 40 }}
@@ -103,10 +125,19 @@ export function GardenScene({
         <SceneContents
           plants={plants}
           runtime={runtime}
-          onGroundTap={handleGroundTap}
+          interaction={interaction}
+          onPlant={onPlant}
+          onGardenFull={onGardenFull}
+          onRemove={onRemove}
+          removeMode={removeMode}
+          isInteractionDisabled={isInteractionDisabled}
+          onSwarmGuided={onSwarmGuided}
+          playbackMode={playbackMode}
+          onInteractionReady={reportInteractionReady}
           reducedMotion={reducedMotion}
           isNight={isNight}
           tempo={tempo}
+          onFireflyLand={onFireflyLand}
         />
       </Canvas>
     </div>
@@ -116,10 +147,19 @@ export function GardenScene({
 type SceneContentsProps = {
   plants: GardenPlant[];
   runtime: GardenVisualRuntime;
-  onGroundTap: (event: ThreeEvent<MouseEvent>) => void;
+  interaction: { current: GardenInteractionRuntime };
+  onPlant: (plant: GardenPlant) => void;
+  onGardenFull: () => void;
+  onRemove: (id: string) => void;
+  removeMode: boolean;
+  isInteractionDisabled: boolean;
+  onSwarmGuided: () => void;
+  playbackMode: "fireflies" | "loop";
+  onInteractionReady: (ready: boolean) => void;
   reducedMotion: boolean;
   isNight: boolean;
   tempo: number;
+  onFireflyLand: (plantId: string) => void;
 };
 
 const PARTICLES_PER_NOTE = 6;
@@ -150,16 +190,35 @@ const GRASS_BLADES = Array.from({ length: 7 }, (_, index) => {
 function SceneContents({
   plants,
   runtime,
-  onGroundTap,
+  interaction,
+  onPlant,
+  onGardenFull,
+  onRemove,
+  removeMode,
+  isInteractionDisabled,
+  onSwarmGuided,
+  playbackMode,
+  onInteractionReady,
   reducedMotion,
   isNight,
   tempo,
+  onFireflyLand,
 }: SceneContentsProps) {
   const playhead = useRef<Object3D>(null);
+  const cameraHome = useRef(new Vector3(0, 7.7, 9.4));
   const previousStep = useRef(-1);
   const stepStartedAt = useRef(0);
   const previousTempo = useRef(tempo);
   const sceneWidth = useThree((state) => state.size.width);
+  const camera = useThree((state) => state.camera);
+  const canvas = useThree((state) => state.gl.domElement);
+  const plantAt = useGardenStore((state) => state.plantAt);
+  const gesture = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  } | null>(null);
   const bellFlowers = useMemo(
     () => plants.filter((plant) => plant.species === "bell"),
     [plants],
@@ -177,28 +236,184 @@ function SceneContents({
     [plants],
   );
 
-  useFrame((state) => {
+  useEffect(() => {
+    const raycaster = new Raycaster();
+    const pointer = new Vector2();
+    const groundPlane = new Plane(new Vector3(0, 1, 0), -0.125);
+    const hit = new Vector3();
+
+    const worldPoint = (event: PointerEvent) => {
+      const bounds = canvas.getBoundingClientRect();
+      if (bounds.width === 0 || bounds.height === 0) return null;
+      pointer.set(
+        ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+        -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(pointer, camera as unknown as Camera);
+      return raycaster.ray.intersectPlane(groundPlane, hit)
+        ? { x: hit.x, z: hit.z }
+        : null;
+    };
+
+    const placeOrRemove = (point: { x: number; z: number }) => {
+      if (removeMode) {
+        let nearestPlant: GardenPlant | null = null;
+        let nearestDistance = Infinity;
+        for (const plant of plants) {
+          const distance = Math.hypot(plant.x - point.x, plant.z - point.z);
+          if (distance < nearestDistance) {
+            nearestPlant = plant;
+            nearestDistance = distance;
+          }
+        }
+        if (nearestPlant && nearestDistance <= 0.9) onRemove(nearestPlant.id);
+        return;
+      }
+
+      const plant = plantAt(point.x, point.z);
+      if (plant) onPlant(plant);
+      else onGardenFull();
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (isInteractionDisabled || event.button !== 0) return;
+      const point = worldPoint(event);
+      if (!point) return;
+      gesture.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        dragging: false,
+      };
+      canvas.setPointerCapture(event.pointerId);
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      const activeGesture = gesture.current;
+      if (
+        !activeGesture
+        || activeGesture.pointerId !== event.pointerId
+        || isInteractionDisabled
+      ) return;
+      const point = worldPoint(event);
+      const distance = Math.hypot(
+        event.clientX - activeGesture.startX,
+        event.clientY - activeGesture.startY,
+      );
+      if (!activeGesture.dragging && distance < 9) return;
+      if (!activeGesture.dragging) {
+        activeGesture.dragging = true;
+        onSwarmGuided();
+      }
+      if (point) {
+        interaction.current.guideTarget = {
+          ...point,
+          dragging: true,
+          expiresAtMs: 0,
+        };
+      }
+      interaction.current.activityUntilMs = performance.now() + 2_500;
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const activeGesture = gesture.current;
+      if (!activeGesture || activeGesture.pointerId !== event.pointerId) return;
+      const point = worldPoint(event);
+      gesture.current = null;
+      if (canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+      interaction.current.activityUntilMs = performance.now() + 2_500;
+
+      if (activeGesture.dragging) {
+        const finalPoint = point ?? interaction.current.guideTarget;
+        if (finalPoint) {
+          interaction.current.guideTarget = {
+            ...finalPoint,
+            dragging: false,
+            expiresAtMs: performance.now() + 1_800,
+          };
+        }
+        return;
+      }
+
+      interaction.current.guideTarget = null;
+      if (!isInteractionDisabled && point) placeOrRemove(point);
+    };
+
+    const onPointerCancel = () => {
+      gesture.current = null;
+      if (interaction.current.guideTarget) {
+        interaction.current.guideTarget = {
+          ...interaction.current.guideTarget,
+          dragging: false,
+          expiresAtMs: performance.now() + 700,
+        };
+      }
+    };
+
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerCancel);
+    onInteractionReady(true);
+    return () => {
+      onInteractionReady(false);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
+    };
+  }, [
+    camera,
+    canvas,
+    interaction,
+    isInteractionDisabled,
+    onGardenFull,
+    onPlant,
+    onRemove,
+    onSwarmGuided,
+    onInteractionReady,
+    plantAt,
+    plants,
+    removeMode,
+  ]);
+
+  useFrame((state, delta) => {
     const ring = playhead.current;
+    const elapsed = state.clock.elapsedTime;
+    const idle = performance.now() >= interaction.current.activityUntilMs;
+    const drift = playbackMode === "fireflies" && !reducedMotion && idle;
+    const driftX = drift ? Math.sin(elapsed * 0.1) * 0.42 : 0;
+    const driftY = drift ? Math.sin(elapsed * 0.07 + 0.8) * 0.18 : 0;
+    const driftZ = drift ? Math.cos(elapsed * 0.075) * 0.32 : 0;
+    state.camera.position.x += (
+      cameraHome.current.x + driftX - state.camera.position.x
+    ) * Math.min(1, delta * 0.5);
+    state.camera.position.y += (
+      cameraHome.current.y + driftY - state.camera.position.y
+    ) * Math.min(1, delta * 0.5);
+    state.camera.position.z += (
+      cameraHome.current.z + driftZ - state.camera.position.z
+    ) * Math.min(1, delta * 0.5);
+    state.camera.lookAt(0, 0.3, 0);
+
     if (!ring || runtime.step < 0) return;
     if (runtime.step !== previousStep.current) {
       previousStep.current = runtime.step;
-      stepStartedAt.current = state.clock.elapsedTime;
+      stepStartedAt.current = elapsed;
       previousTempo.current = tempo;
     } else if (tempo !== previousTempo.current) {
-      const progress = stepProgress(
-        state.clock.elapsedTime,
-        stepStartedAt.current,
-        previousTempo.current,
-      );
-      stepStartedAt.current = state.clock.elapsedTime - progress * (60 / tempo);
+      const progress = stepProgress(elapsed, stepStartedAt.current, previousTempo.current);
+      stepStartedAt.current = elapsed - progress * (60 / tempo);
       previousTempo.current = tempo;
     }
     if (reducedMotion) return;
 
-    const progress = stepProgress(state.clock.elapsedTime, stepStartedAt.current, tempo);
+    const progress = stepProgress(elapsed, stepStartedAt.current, tempo);
     const turns = loopTurnForStep(runtime.step, progress);
     ring.rotation.y = -turns * Math.PI * 2;
-    ring.position.y = 0.22 + Math.sin(state.clock.elapsedTime * 1.8) * 0.018;
+    ring.position.y = 0.22 + Math.sin(elapsed * 1.8) * 0.018;
   });
 
   return (
@@ -228,7 +443,6 @@ function SceneContents({
       <mesh
         position={[0, 0.125, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
-        onClick={onGroundTap}
         receiveShadow
       >
         <circleGeometry args={[4, 64]} />
@@ -266,9 +480,26 @@ function SceneContents({
       />
       <GrassGardenVisuals
         plants={grass}
+        allPlants={plants}
         runtime={runtime}
         reducedMotion={reducedMotion}
+        enableReactions={playbackMode === "fireflies"}
       />
+      {playbackMode === "fireflies" && (
+        <>
+          <FireflySwarm
+            plants={plants}
+            interaction={interaction}
+            reducedMotion={reducedMotion}
+            onLand={onFireflyLand}
+          />
+          <LandingReactions
+            plants={plants}
+            runtime={runtime}
+            reducedMotion={reducedMotion}
+          />
+        </>
+      )}
       <PlaybackParticles
         plants={plants}
         runtime={runtime}
@@ -392,7 +623,7 @@ function BellFlowerGardenVisuals({
         : Math.min(1, (elapsed - plantMotion.bornAt) / 0.85);
       const pulseAge = elapsed - plantMotion.pulseAt;
       const pulse = active && !reducedMotion
-        ? Math.exp(-pulseAge * 8) * Math.sin(pulseAge * 17) * 0.2
+        ? Math.exp(-pulseAge * 6.5) * Math.sin(pulseAge * 15) * 0.42
         : 0;
       const sway = reducedMotion
         ? 0
@@ -400,7 +631,7 @@ function BellFlowerGardenVisuals({
 
       rootObject.position.set(
         plant.x,
-        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.42 : 0),
+        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.78 : 0),
         plant.z,
       );
       rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse * 0.45 : 0));
@@ -570,7 +801,7 @@ function ReedGardenVisuals({
         : Math.min(1, (elapsed - plantMotion.bornAt) / 0.9);
       const pulseAge = elapsed - plantMotion.pulseAt;
       const pulse = active && !reducedMotion
-        ? Math.exp(-pulseAge * 5.5) * Math.sin(pulseAge * 13) * 0.13
+        ? Math.exp(-pulseAge * 4.8) * Math.sin(pulseAge * 12) * 0.3
         : 0;
       const sway = reducedMotion
         ? 0
@@ -578,7 +809,7 @@ function ReedGardenVisuals({
 
       rootObject.position.set(
         plant.x,
-        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.3 : 0),
+        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.55 : 0),
         plant.z,
       );
       rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse * 0.35 : 0));
@@ -707,13 +938,13 @@ function MushroomGardenVisuals({
         : Math.min(1, (elapsed - plantMotion.bornAt) / 0.8);
       const pulseAge = elapsed - plantMotion.pulseAt;
       const pulse = active && !reducedMotion
-        ? Math.exp(-pulseAge * 7) * Math.sin(pulseAge * 15) * 0.12
+        ? Math.exp(-pulseAge * 5.5) * Math.sin(pulseAge * 13) * 0.28
         : 0;
       const sway = reducedMotion ? 0 : Math.sin(elapsed * 0.8 + plant.z) * 0.018;
 
       rootObject.position.set(
         plant.x,
-        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.24 : 0),
+        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.48 : 0),
         plant.z,
       );
       rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse * 0.3 : 0));
@@ -787,12 +1018,16 @@ function MushroomGardenVisuals({
 
 function GrassGardenVisuals({
   plants,
+  allPlants,
   runtime,
   reducedMotion,
+  enableReactions,
 }: {
   plants: readonly GardenPlant[];
+  allPlants: readonly GardenPlant[];
   runtime: GardenVisualRuntime;
   reducedMotion: boolean;
+  enableReactions: boolean;
 }) {
   const bladesMesh = useRef<InstancedMesh>(null);
   const root = useRef(new Object3D());
@@ -808,6 +1043,12 @@ function GrassGardenVisuals({
     if (!mesh) return;
 
     const elapsed = state.clock.elapsedTime;
+    const activeSources = enableReactions
+      ? allPlants.filter((plant) => runtime.activePlantIds.has(plant.id))
+      : [];
+    const reactionStrength = enableReactions
+      ? Math.exp(-Math.max(0, performance.now() - runtime.lastHeardAtMs) / 360)
+      : 0;
     mesh.count = plants.length * GRASS_BLADES.length;
     plants.forEach((plant, plantIndex) => {
       let plantMotion = motionById.current.get(plant.id);
@@ -824,11 +1065,24 @@ function GrassGardenVisuals({
         : Math.min(1, (elapsed - plantMotion.bornAt) / 0.65);
       const pulseAge = elapsed - plantMotion.pulseAt;
       const pulse = active && !reducedMotion
-        ? Math.exp(-pulseAge * 8) * Math.sin(pulseAge * 19) * 0.095
+        ? Math.exp(-pulseAge * 6) * Math.sin(pulseAge * 17) * 0.21
         : 0;
       const sway = reducedMotion
         ? 0
         : Math.sin(elapsed * 1.65 + plant.x * 2) * 0.025;
+      let nearbyLeanX = 0;
+      let nearbyLeanZ = 0;
+      if (enableReactions && !reducedMotion && activeSources.length > 0) {
+        for (const source of activeSources) {
+          const dx = plant.x - source.x;
+          const dz = plant.z - source.z;
+          const distance = Math.hypot(dx, dz);
+          if (distance > 2.15) continue;
+          const force = Math.exp(-distance * 1.35) * reactionStrength * 0.85;
+          nearbyLeanX += (distance < 0.08 ? 0.4 : dz / distance) * force;
+          nearbyLeanZ += (distance < 0.08 ? 0.5 : -dx / distance) * force;
+        }
+      }
 
       rootObject.position.set(plant.x, 0.13, plant.z);
       rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse : 0));
@@ -839,9 +1093,11 @@ function GrassGardenVisuals({
         const instance = plantIndex * GRASS_BLADES.length + bladeIndex;
         bladeObject.position.set(bladeData.x, bladeData.height / 2, bladeData.z);
         bladeObject.rotation.set(
-          bladeData.leanX + (reducedMotion ? 0 : Math.sin(elapsed + bladeIndex) * 0.025),
+          bladeData.leanX
+            + nearbyLeanX
+            + (reducedMotion ? 0 : Math.sin(elapsed + bladeIndex) * 0.025),
           0,
-          bladeData.lean + (active && !reducedMotion ? pulse * 0.22 : 0),
+          bladeData.lean + nearbyLeanZ + (active && !reducedMotion ? pulse * 0.5 : 0),
         );
         bladeObject.scale.set(0.68, bladeData.height, 0.68);
         bladeObject.updateMatrix();
@@ -861,6 +1117,340 @@ function GrassGardenVisuals({
       <coneGeometry args={[0.07, 1, 5]} />
       <meshStandardMaterial color="#829678" roughness={0.9} />
     </instancedMesh>
+  );
+}
+
+const FIREFLY_COUNT = 12;
+const FIREFLY_PALETTE = ["#efffa5", "#c4ffd5", "#fff0b7"] as const;
+
+type FireflyAgent = {
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  targetPlantId: string | null;
+  lastPlantId: string | null;
+  nextPlanAt: number;
+  landedUntil: number;
+  visits: number;
+  phase: number;
+};
+
+function createFireflies(): FireflyAgent[] {
+  return Array.from({ length: FIREFLY_COUNT }, (_, index) => {
+    const phase = (index / FIREFLY_COUNT) * Math.PI * 2;
+    return {
+      x: Math.cos(phase) * (0.25 + (index % 4) * 0.16),
+      y: 0.72 + (index % 3) * 0.12,
+      z: Math.sin(phase) * (0.25 + (index % 4) * 0.16),
+      targetX: Math.cos(phase) * 2.2,
+      targetZ: Math.sin(phase) * 2.2,
+      targetPlantId: null,
+      lastPlantId: null,
+      nextPlanAt: 0,
+      landedUntil: 0,
+      visits: 0,
+      phase: index * 1.71,
+    };
+  });
+}
+
+function FireflySwarm({
+  plants,
+  interaction,
+  reducedMotion,
+  onLand,
+}: {
+  plants: readonly GardenPlant[];
+  interaction: { current: GardenInteractionRuntime };
+  reducedMotion: boolean;
+  onLand: (plantId: string) => void;
+}) {
+  const mesh = useRef<InstancedMesh>(null);
+  const leaderLight = useRef<PointLight>(null);
+  const dummy = useMemo(() => new Object3D(), []);
+  const color = useMemo<Color>(() => new ThreeColor(), []);
+  const fireflies = useRef(createFireflies());
+  const plantsById = useMemo(() => new Map(plants.map((plant) => [plant.id, plant])), [plants]);
+
+  useFrame((state, delta) => {
+    const instancedMesh = mesh.current;
+    if (!instancedMesh) return;
+
+    const elapsed = state.clock.elapsedTime;
+    const now = performance.now();
+    const guide = interaction.current.guideTarget;
+    const guided = Boolean(guide && (guide.dragging || now < guide.expiresAtMs));
+    let guidedPlant: GardenPlant | null = null;
+    if (guided && guide) {
+      let nearestDistance = Infinity;
+      for (const plant of plants) {
+        const distance = Math.hypot(plant.x - guide.x, plant.z - guide.z);
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          guidedPlant = plant;
+        }
+      }
+      if (nearestDistance > 0.68) guidedPlant = null;
+    }
+
+    const agents = fireflies.current;
+    instancedMesh.count = agents.length;
+    let strongestPulse = 0;
+    for (const [index, agent] of agents.entries()) {
+      if (guided && guide) {
+        const desiredPlantId = index === 0 ? guidedPlant?.id ?? null : null;
+        if (agent.targetPlantId !== desiredPlantId) {
+          agent.targetPlantId = desiredPlantId;
+          agent.landedUntil = 0;
+        }
+        if (desiredPlantId && guidedPlant) {
+          agent.targetX = guidedPlant.x;
+          agent.targetZ = guidedPlant.z;
+        } else {
+          const spread = 0.24 + (index % 4) * 0.09;
+          const angle = agent.phase + elapsed * 0.3;
+          agent.targetX = guide.x + Math.cos(angle) * spread;
+          agent.targetZ = guide.z + Math.sin(angle) * spread;
+        }
+      } else {
+        if (agent.targetPlantId && !plantsById.has(agent.targetPlantId)) {
+          agent.targetPlantId = null;
+          agent.landedUntil = 0;
+        }
+        if (agent.landedUntil > 0 && elapsed >= agent.landedUntil) {
+          agent.targetPlantId = null;
+          agent.landedUntil = 0;
+          agent.nextPlanAt = elapsed;
+        }
+        if (agent.nextPlanAt <= elapsed && agent.landedUntil === 0) {
+          agent.visits += 1;
+          const choices = plants.length > 1
+            ? plants.filter((plant) => plant.id !== agent.lastPlantId)
+            : plants;
+          const plant = choices.length > 0
+            ? choices[(index + agent.visits * 3) % choices.length]
+            : undefined;
+          agent.targetPlantId = plant?.id ?? null;
+          if (plant) {
+            agent.targetX = plant.x;
+            agent.targetZ = plant.z;
+            agent.nextPlanAt = elapsed + 9;
+          } else {
+            const angle = agent.phase + agent.visits * 2.37;
+            const radius = 1.2 + ((index + agent.visits) % 4) * 0.47;
+            agent.targetX = Math.cos(angle) * radius;
+            agent.targetZ = Math.sin(angle) * radius;
+            agent.nextPlanAt = elapsed + 3.2;
+          }
+        }
+      }
+
+      const targetPlant = agent.targetPlantId
+        ? plantsById.get(agent.targetPlantId)
+        : undefined;
+      const distance = Math.hypot(agent.targetX - agent.x, agent.targetZ - agent.z);
+      if (targetPlant && distance < 0.24 && agent.landedUntil <= elapsed) {
+        agent.x = targetPlant.x;
+        agent.z = targetPlant.z;
+        agent.lastPlantId = targetPlant.id;
+        agent.landedUntil = elapsed + 0.58 + (index % 4) * 0.09;
+        agent.nextPlanAt = agent.landedUntil;
+        onLand(targetPlant.id);
+      }
+
+      const landed = agent.landedUntil > elapsed && Boolean(targetPlant);
+      if (landed && targetPlant) {
+        agent.x = targetPlant.x;
+        agent.z = targetPlant.z;
+        agent.y = 0.38 + Math.sin(elapsed * 4 + agent.phase) * 0.025;
+        strongestPulse = Math.max(strongestPulse, 1);
+      } else {
+        const motionRate = reducedMotion ? 0.45 : 1.75;
+        const follow = Math.min(1, 1 - Math.exp(-motionRate * delta));
+        agent.x += (agent.targetX - agent.x) * follow;
+        agent.z += (agent.targetZ - agent.z) * follow;
+        const hover = reducedMotion ? 0 : Math.sin(elapsed * 2.8 + agent.phase) * 0.1;
+        agent.y += (0.88 + hover - agent.y) * Math.min(1, delta * 2.5);
+      }
+
+      const glow = 0.78 + (reducedMotion ? 0 : Math.sin(elapsed * 4 + agent.phase) * 0.18);
+      dummy.position.set(agent.x, agent.y, agent.z);
+      dummy.scale.setScalar(0.055 * glow);
+      dummy.updateMatrix();
+      instancedMesh.setMatrixAt(index, dummy.matrix);
+      color.set(FIREFLY_PALETTE[index % FIREFLY_PALETTE.length]);
+      instancedMesh.setColorAt(index, color);
+    }
+
+    instancedMesh.instanceMatrix.needsUpdate = true;
+    if (instancedMesh.instanceColor) instancedMesh.instanceColor.needsUpdate = true;
+    if (leaderLight.current) {
+      const leader = agents[0];
+      leaderLight.current.position.set(leader.x, leader.y, leader.z);
+      leaderLight.current.intensity = strongestPulse > 0 ? 8 : 3.3;
+    }
+  });
+
+  return (
+    <>
+      <instancedMesh
+        ref={mesh}
+        args={[undefined, undefined, FIREFLY_COUNT]}
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[1, 10, 8]} />
+        <meshBasicMaterial
+          color="#efffa5"
+          transparent
+          opacity={0.96}
+          toneMapped={false}
+        />
+      </instancedMesh>
+      <pointLight ref={leaderLight} color="#dfff9f" intensity={3.3} distance={3.8} />
+    </>
+  );
+}
+
+type LandingBurst = {
+  plant: GardenPlant;
+  startedAt: number;
+};
+
+function LandingReactions({
+  plants,
+  runtime,
+  reducedMotion,
+}: {
+  plants: readonly GardenPlant[];
+  runtime: GardenVisualRuntime;
+  reducedMotion: boolean;
+}) {
+  const rippleMesh = useRef<InstancedMesh>(null);
+  const burstMesh = useRef<InstancedMesh>(null);
+  const rippleMaterial = useRef<MeshBasicMaterial>(null);
+  const burstMaterial = useRef<MeshBasicMaterial>(null);
+  const burstLight = useRef<PointLight>(null);
+  const dummy = useMemo(() => new Object3D(), []);
+  const color = useMemo<Color>(() => new ThreeColor(), []);
+  const plantsById = useMemo(() => new Map(plants.map((plant) => [plant.id, plant])), [plants]);
+  const lastStep = useRef(-1);
+  const bursts = useRef<LandingBurst[]>([]);
+
+  useFrame((state) => {
+    const ripples = rippleMesh.current;
+    const flashes = burstMesh.current;
+    if (!ripples || !flashes) return;
+    const elapsed = state.clock.elapsedTime;
+
+    if (runtime.step !== lastStep.current) {
+      lastStep.current = runtime.step;
+      const newBursts = [...runtime.activePlantIds]
+        .map((id) => plantsById.get(id))
+        .filter((plant): plant is GardenPlant => Boolean(plant))
+        .map((plant) => ({ plant, startedAt: elapsed }));
+      bursts.current = [...bursts.current, ...newBursts].slice(-MAX_VOICES_PER_STEP);
+    }
+
+    const liveBursts = reducedMotion
+      ? []
+      : bursts.current.filter((burst) => elapsed - burst.startedAt < 1.05);
+    bursts.current = liveBursts;
+    ripples.count = liveBursts.length;
+    flashes.count = liveBursts.length;
+    let maximumOpacity = 0;
+    let lightIntensity = 0;
+
+    liveBursts.forEach((burst, index) => {
+      const age = elapsed - burst.startedAt;
+      const fade = Math.max(0, 1 - age / 1.05);
+      const tone = {
+        bell: "#d9b8ed",
+        reed: "#d1f4dd",
+        mushroom: "#ffc5a4",
+        grass: "#d6f1a4",
+      }[burst.plant.species];
+      dummy.position.set(burst.plant.x, 0.16, burst.plant.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.setScalar(0.12 + age * 2.3);
+      dummy.updateMatrix();
+      ripples.setMatrixAt(index, dummy.matrix);
+      color.set(tone);
+      ripples.setColorAt(index, color);
+
+      const plantHeight = {
+        bell: 1.68,
+        reed: 2.25,
+        mushroom: 1.23,
+        grass: 0.92,
+      }[burst.plant.species];
+      dummy.position.set(burst.plant.x, plantHeight, burst.plant.z);
+      dummy.rotation.set(0, elapsed * 1.7, 0);
+      dummy.scale.setScalar(0.18 + (1 - fade) * 0.95);
+      dummy.updateMatrix();
+      flashes.setMatrixAt(index, dummy.matrix);
+      flashes.setColorAt(index, color);
+      maximumOpacity = Math.max(maximumOpacity, fade);
+      lightIntensity += fade * 9;
+    });
+
+    ripples.instanceMatrix.needsUpdate = true;
+    flashes.instanceMatrix.needsUpdate = true;
+    if (ripples.instanceColor) ripples.instanceColor.needsUpdate = true;
+    if (flashes.instanceColor) flashes.instanceColor.needsUpdate = true;
+    if (rippleMaterial.current) rippleMaterial.current.opacity = maximumOpacity * 0.64;
+    if (burstMaterial.current) burstMaterial.current.opacity = maximumOpacity * 0.85;
+
+    if (burstLight.current) {
+      const brightest = liveBursts.at(-1);
+      if (brightest) {
+        const height = {
+          bell: 1.68,
+          reed: 2.25,
+          mushroom: 1.23,
+          grass: 0.92,
+        }[brightest.plant.species];
+        burstLight.current.position.set(brightest.plant.x, height, brightest.plant.z);
+      }
+      burstLight.current.intensity = Math.min(24, lightIntensity);
+    }
+  });
+
+  return (
+    <>
+      <instancedMesh
+        ref={rippleMesh}
+        args={[undefined, undefined, MAX_VOICES_PER_STEP]}
+        frustumCulled={false}
+      >
+        <torusGeometry args={[1, 0.035, 7, 48]} />
+        <meshBasicMaterial
+          ref={rippleMaterial}
+          color="#d6ffb5"
+          transparent
+          opacity={0}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={burstMesh}
+        args={[undefined, undefined, MAX_VOICES_PER_STEP]}
+        frustumCulled={false}
+      >
+        <icosahedronGeometry args={[1, 1]} />
+        <meshBasicMaterial
+          ref={burstMaterial}
+          color="#f0ffd0"
+          transparent
+          opacity={0}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </instancedMesh>
+      <pointLight ref={burstLight} color="#d9ffc0" intensity={0} distance={5.5} />
+    </>
   );
 }
 

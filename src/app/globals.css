@@ -40,7 +40,7 @@ button {
 
 .garden-canvas canvas {
   display: block;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .glass-panel {

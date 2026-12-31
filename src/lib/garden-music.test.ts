@@ -5,6 +5,7 @@ import {
   loopTurnForStep,
   midiToFrequency,
   nextLoopStep,
+  plantsForLandings,
   plantsForStep,
   positionToMusic,
   stepProgress,
@@ -100,5 +101,19 @@ describe("loop timing", () => {
     expect(plantsForStep(plants, 4, 4, 4).map(({ id }) => id)).toEqual([
       "plant-4", "plant-5", "plant-0", "plant-1",
     ]);
+  });
+
+  it("resolves firefly landings in order and ignores duplicate or stale IDs", () => {
+    const plants = [
+      { id: "bell", species: "bell" as const, x: 0, z: 0, midi: 60, step: 0 },
+      { id: "reed", species: "reed" as const, x: 1, z: 0, midi: 62, step: 1 },
+      { id: "mushroom", species: "mushroom" as const, x: 0, z: 1, midi: 64, step: 2 },
+    ];
+
+    expect(plantsForLandings(
+      plants,
+      ["reed", "reed", "missing", "bell", "mushroom"],
+      2,
+    ).map((plant) => plant.id)).toEqual(["reed", "bell"]);
   });
 });

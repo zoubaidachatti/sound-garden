@@ -11,6 +11,7 @@ import {
 } from "react";
 import { startGardenAudio } from "@/lib/garden-audio";
 import type { GardenAudioEngine } from "@/lib/garden-audio";
+import type { GardenPlaybackMode } from "@/lib/garden-audio";
 import { createGarden, getGarden } from "@/lib/api/generated/gardens";
 import { GardenSnapshotSchema } from "@/lib/gardens/schema";
 import {
@@ -78,6 +79,7 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
   const loadPlants = useGardenStore((state) => state.loadPlants);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
+  const [playbackMode, setPlaybackMode] = useState<GardenPlaybackMode>("fireflies");
   const [announcement, setAnnouncement] = useState("Your garden is ready to grow.");
   const [gardenNotice, setGardenNotice] = useState<string | null>(null);
   const [currentStep, setCurrentStep] = useState<number | null>(null);
@@ -112,6 +114,7 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
   const visualRuntime = useMemo<GardenVisualRuntime>(() => ({
     step: -1,
     activePlantIds: new Set(),
+    lastHeardAtMs: 0,
   }), []);
 
   useEffect(() => () => audioEngine?.dispose(), [audioEngine]);
@@ -321,9 +324,37 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
     setCurrentStep(step);
     if (plantIds.length > 0) {
       const playedNames = species.map((item) => SEED_DETAILS[item].title);
-      setAnnouncement(`${playedNames.join(" and ")} played on loop step ${step + 1}.`);
+      const location = playbackMode === "loop" ? "loop step" : "beat";
+      setAnnouncement(`${playedNames.join(" and ")} played on ${location} ${step + 1}.`);
     }
+  }, [playbackMode]);
+
+  const onFireflyLand = useCallback((plantId: string) => {
+    if (!isPlaying || playbackMode !== "fireflies") return;
+    audioEngine?.queueLanding(plantId);
+  }, [audioEngine, isPlaying, playbackMode]);
+
+  const onSwarmGuided = useCallback(() => {
+    setGardenNotice("The fireflies are following your hand. Guide them to a plant.");
+    setAnnouncement("The fireflies are following your hand.");
   }, []);
+
+  const togglePlaybackMode = useCallback(() => {
+    const nextMode = playbackMode === "fireflies" ? "loop" : "fireflies";
+    setPlaybackMode(nextMode);
+    audioEngine?.setPlaybackMode(nextMode);
+    visualRuntime.activePlantIds.clear();
+    setGardenNotice(
+      nextMode === "loop"
+        ? "Classic loop mode: plants play on their assigned beats."
+        : "Firefly mode: guide the swarm or let it visit your plants.",
+    );
+    setAnnouncement(
+      nextMode === "loop"
+        ? "Classic loop mode."
+        : "Firefly mode. The swarm is ready to wander.",
+    );
+  }, [audioEngine, playbackMode, visualRuntime]);
 
   const enterGarden = useCallback(async () => {
     if (isPlaying || isStarting) return;
@@ -335,8 +366,10 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
         tempo,
         volume,
         muted: isMuted,
+        playbackMode,
         onDraw: ({ step, plantIds, species }) => {
           visualRuntime.step = step;
+          visualRuntime.lastHeardAtMs = performance.now();
           visualRuntime.activePlantIds.clear();
           plantIds.forEach((id) => visualRuntime.activePlantIds.add(id));
           onPlaybackStep(step, plantIds, species);
@@ -353,7 +386,17 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
     } finally {
       setIsStarting(false);
     }
-  }, [isMuted, isNight, isPlaying, isStarting, onPlaybackStep, tempo, visualRuntime, volume]);
+  }, [
+    isMuted,
+    isNight,
+    isPlaying,
+    isStarting,
+    onPlaybackStep,
+    playbackMode,
+    tempo,
+    visualRuntime,
+    volume,
+  ]);
 
   const toggleMotion = useCallback(() => {
     setMotionOverride(!reducedMotion);
@@ -394,6 +437,9 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
         tempo={tempo}
         removeMode={removeMode}
         isInteractionDisabled={activeSharedGardenState === "loading"}
+        playbackMode={playbackMode}
+        onFireflyLand={onFireflyLand}
+        onSwarmGuided={onSwarmGuided}
       />
 
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8 sm:pt-8">
@@ -638,12 +684,24 @@ export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
             {reducedMotion ? "Still" : "Motion"}
           </button>
         </div>
-        <p
-          data-testid="loop-step"
-          className="mt-2 text-[10px] tabular-nums tracking-wide text-lime-100/55"
-        >
-          {currentStep === null ? "Loop waiting" : `Loop step ${currentStep + 1} / 32`}
-        </p>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p
+            data-testid="loop-step"
+            className="text-[10px] tabular-nums tracking-wide text-lime-100/55"
+          >
+            {currentStep === null ? "Loop waiting" : `Loop step ${currentStep + 1} / 32`}
+          </p>
+          <button
+            type="button"
+            onClick={togglePlaybackMode}
+            aria-pressed={playbackMode === "loop"}
+            aria-label={playbackMode === "fireflies" ? "Use classic loop" : "Use firefly swarm"}
+            title={playbackMode === "fireflies" ? "Compare the original loop" : "Return to wandering fireflies"}
+            className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-200/75 transition hover:bg-white/10"
+          >
+            {playbackMode === "fireflies" ? "Classic loop" : "Fireflies"}
+          </button>
+        </div>
         {activeSharedGardenState === "loading" && (
           <p role="status" className="mt-2 text-xs text-slate-200/75">
             Loading your shared garden…
