@@ -11,6 +11,8 @@ import {
 } from "react";
 import { startGardenAudio } from "@/lib/garden-audio";
 import type { GardenAudioEngine } from "@/lib/garden-audio";
+import { createGarden, getGarden } from "@/lib/api/generated/gardens";
+import { GardenSnapshotSchema } from "@/lib/gardens/schema";
 import {
   DEFAULT_TEMPO,
   MAX_PLANTS,
@@ -59,7 +61,13 @@ function getServerMotionPreference() {
   return false;
 }
 
-export function GardenExperience() {
+type GardenExperienceProps = {
+  sharedGardenId: string | null;
+};
+
+type SharedGardenState = "none" | "loading" | "ready" | "not-found" | "error";
+
+export function GardenExperience({ sharedGardenId }: GardenExperienceProps) {
   const plants = useGardenStore((state) => state.plants);
   const canUndo = useGardenStore((state) => state.canUndo);
   const selectedSpecies = useGardenStore((state) => state.selectedSpecies);
@@ -67,6 +75,7 @@ export function GardenExperience() {
   const removePlant = useGardenStore((state) => state.removePlant);
   const undoGarden = useGardenStore((state) => state.undo);
   const clearGarden = useGardenStore((state) => state.clear);
+  const loadPlants = useGardenStore((state) => state.loadPlants);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [announcement, setAnnouncement] = useState("Your garden is ready to grow.");
@@ -79,7 +88,19 @@ export function GardenExperience() {
   const [removeMode, setRemoveMode] = useState(false);
   const [showSoundControls, setShowSoundControls] = useState(false);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [sharedGardenState, setSharedGardenState] = useState<SharedGardenState>(
+    sharedGardenId ? "loading" : "none",
+  );
+  const [resolvedSharedGardenId, setResolvedSharedGardenId] = useState<string | null>(null);
+  const [isSharing, setIsSharing] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
   const audioSettings = useRef({ tempo, volume, muted: isMuted });
+  const activeSharedGardenState: SharedGardenState = sharedGardenId
+    ? resolvedSharedGardenId === sharedGardenId
+      ? sharedGardenState
+      : "loading"
+    : "none";
   const systemReducedMotion = useSyncExternalStore(
     subscribeToMotionPreference,
     getMotionPreference,
@@ -94,6 +115,50 @@ export function GardenExperience() {
   }), []);
 
   useEffect(() => () => audioEngine?.dispose(), [audioEngine]);
+
+  useEffect(() => {
+    if (!sharedGardenId) return;
+
+    let cancelled = false;
+
+    void getGarden(encodeURIComponent(sharedGardenId))
+      .then((response) => {
+        if (cancelled) return;
+        if (response.status === 404) {
+          setResolvedSharedGardenId(sharedGardenId);
+          setSharedGardenState("not-found");
+          return;
+        }
+        if (response.status !== 200) {
+          setResolvedSharedGardenId(sharedGardenId);
+          setSharedGardenState("error");
+          return;
+        }
+
+        const garden = GardenSnapshotSchema.safeParse(response.data);
+        if (!garden.success) {
+          setResolvedSharedGardenId(sharedGardenId);
+          setSharedGardenState("error");
+          return;
+        }
+
+        loadPlants(garden.data.plants);
+        setTempo(garden.data.tempo);
+        audioSettings.current.tempo = garden.data.tempo;
+        setResolvedSharedGardenId(sharedGardenId);
+        setSharedGardenState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedSharedGardenId(sharedGardenId);
+          setSharedGardenState("error");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPlants, sharedGardenId]);
 
   const onPlant = useCallback((plant: GardenPlant) => {
     const count = useGardenStore.getState().plants.length;
@@ -165,6 +230,49 @@ export function GardenExperience() {
     setGardenNotice("Garden cleared. Undo can bring it all back.");
     setAnnouncement("Garden cleared. Undo can bring it all back.");
   }, [clearGarden, visualRuntime]);
+
+  const saveAndShare = useCallback(async () => {
+    if (isSharing || activeSharedGardenState === "loading") return;
+    setIsSharing(true);
+    setShareError(null);
+    setShareUrl(null);
+    try {
+      const currentPlants = useGardenStore.getState().plants;
+      const response = await createGarden({
+        tempo: audioSettings.current.tempo,
+        plants: currentPlants.map(({ species, x, z }) => ({ species, x, z })),
+      });
+      if (response.status !== 201) {
+        setShareError(
+          response.status === 413
+            ? "This garden is too large to share."
+            : response.status === 429
+              ? "Too many gardens have been saved recently. Please wait a moment and try again."
+              : "The garden could not be saved. Please try again.",
+        );
+        return;
+      }
+
+      const url = new URL(window.location.href);
+      url.searchParams.set("garden", response.data.id);
+      const newShareUrl = url.toString();
+      setShareUrl(newShareUrl);
+      try {
+        await navigator.clipboard.writeText(newShareUrl);
+        setGardenNotice(
+          sharedGardenId
+            ? "A new copy was saved and its link copied. The original shared garden is unchanged."
+            : "Garden link copied. Anyone with the link can visit this soundscape.",
+        );
+      } catch {
+        setShareError("Garden saved, but clipboard access was blocked. Copy the link below.");
+      }
+    } catch {
+      setShareError("Couldn't save the garden. Check your connection and try again.");
+    } finally {
+      setIsSharing(false);
+    }
+  }, [isSharing, sharedGardenId, activeSharedGardenState]);
 
   const toggleRemoveMode = useCallback(() => {
     const nextRemoveMode = !removeMode;
@@ -285,6 +393,7 @@ export function GardenExperience() {
         isNight={isNight}
         tempo={tempo}
         removeMode={removeMode}
+        isInteractionDisabled={activeSharedGardenState === "loading"}
       />
 
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-8 sm:pt-8">
@@ -320,11 +429,25 @@ export function GardenExperience() {
           <button
             type="button"
             onClick={enterGarden}
-            disabled={isStarting}
-            aria-label={isPlaying ? "Garden is playing" : "Enter the garden"}
+            disabled={isStarting || activeSharedGardenState === "loading"}
+            aria-label={
+              isPlaying
+                ? "Garden is playing"
+                : activeSharedGardenState === "ready"
+                  ? "Tap to hear the shared garden"
+                  : "Enter the garden"
+            }
             className="rounded-full border border-lime-100/30 bg-lime-100 px-4 py-2.5 text-xs font-semibold tracking-wide text-slate-900 shadow-[0_8px_28px_rgba(181,227,174,.22)] transition hover:bg-white disabled:cursor-wait disabled:opacity-70 sm:px-5 sm:text-sm"
           >
-            {isStarting ? "Waking up..." : isPlaying ? "♪ Garden is playing" : "Enter the garden"}
+            {isStarting
+              ? "Waking up..."
+              : isPlaying
+                ? "♪ Garden is playing"
+                : activeSharedGardenState === "ready"
+                  ? "Tap to hear"
+                  : activeSharedGardenState === "loading"
+                    ? "Loading garden..."
+                    : "Enter the garden"}
           </button>
         </div>
       </header>
@@ -448,6 +571,16 @@ export function GardenExperience() {
             >
               Tune
             </button>
+            <button
+              type="button"
+              onClick={saveAndShare}
+              disabled={isSharing || activeSharedGardenState === "loading"}
+              aria-label="Save and copy garden link"
+              title={activeSharedGardenState === "ready" ? "Save edits as a new shared copy" : "Share garden"}
+              className="min-h-9 flex-1 rounded-xl px-1 text-[10px] text-slate-200/85 transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-45"
+            >
+              {isSharing ? "Saving…" : "Share"}
+            </button>
           </div>
         </div>
         <div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="Choose a seed">
@@ -511,6 +644,43 @@ export function GardenExperience() {
         >
           {currentStep === null ? "Loop waiting" : `Loop step ${currentStep + 1} / 32`}
         </p>
+        {activeSharedGardenState === "loading" && (
+          <p role="status" className="mt-2 text-xs text-slate-200/75">
+            Loading your shared garden…
+          </p>
+        )}
+        {activeSharedGardenState === "not-found" && (
+          <p role="alert" className="mt-2 text-xs text-rose-100/90">
+            That shared garden couldn’t be found. You can grow and share a new one here.
+          </p>
+        )}
+        {activeSharedGardenState === "error" && (
+          <p role="alert" className="mt-2 text-xs text-rose-100/90">
+            We couldn’t load this garden. Check your connection and try again.
+          </p>
+        )}
+        {activeSharedGardenState === "ready" && (
+          <p role="status" className="mt-2 text-xs text-lime-50/80">
+            Shared garden loaded. Tap “Tap to hear” when you’re ready; edits are shared as a new copy.
+          </p>
+        )}
+        {shareUrl && (
+          <label className="mt-2 block text-[11px] text-slate-200/75">
+            Share link
+            <input
+              type="url"
+              readOnly
+              value={shareUrl}
+              onFocus={(event) => event.currentTarget.select()}
+              className="mt-1 min-h-9 w-full rounded-lg border border-white/10 bg-slate-950/30 px-2 text-xs text-slate-100"
+            />
+          </label>
+        )}
+        {shareError && (
+          <p role="alert" className="mt-2 text-xs leading-relaxed text-rose-100/90">
+            {shareError}
+          </p>
+        )}
         {gardenNotice && (
           <p
             role="status"

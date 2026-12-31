@@ -29,6 +29,7 @@ type GardenSceneProps = {
   isNight: boolean;
   tempo: number;
   removeMode: boolean;
+  isInteractionDisabled: boolean;
 };
 
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
@@ -56,6 +57,7 @@ export function GardenScene({
   isNight,
   tempo,
   removeMode,
+  isInteractionDisabled,
 }: GardenSceneProps) {
   const plants = useGardenStore((state) => state.plants);
   const plantAt = useGardenStore((state) => state.plantAt);
@@ -67,6 +69,7 @@ export function GardenScene({
 
   const handleGroundTap = useCallback((event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
+    if (isInteractionDisabled) return;
     const { x, z } = event.point;
     if (removeMode) {
       let nearestPlant: GardenPlant | null = null;
@@ -85,7 +88,7 @@ export function GardenScene({
     const plant = plantAt(x, z);
     if (plant) onPlant(plant);
     else onGardenFull();
-  }, [onGardenFull, onPlant, onRemove, plantAt, plants, removeMode]);
+  }, [isInteractionDisabled, onGardenFull, onPlant, onRemove, plantAt, plants, removeMode]);
 
   return (
     <div className="garden-canvas absolute inset-0" data-testid="garden-canvas">

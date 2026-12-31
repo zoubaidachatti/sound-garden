@@ -9,7 +9,8 @@
 		"lint": "eslint .",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
-		"test:e2e": "playwright test"
+		"test:e2e": "playwright test",
+		"api:generate": "orval --config ./orval.config.ts"
 	},
 	"dependencies": {
 		"@react-three/drei": "10.7.9",
@@ -20,6 +21,7 @@
 		"react-dom": "19.3.1",
 		"three": "^0.187.0",
 		"tone": "^15.1.22",
+		"zod": "^4.6.7",
 		"zustand": "^5.1.1"
 	},
 	"devDependencies": {
@@ -31,6 +33,7 @@
 		"@types/three": "^0.187.0",
 		"eslint": "^9.39.5",
 		"eslint-config-next": "^16.5.3",
+		"orval": "^8.57.0",
 		"tailwindcss": "4.3.5",
 		"typescript": "^5.9.3",
 		"vitest": "^5.1.2"

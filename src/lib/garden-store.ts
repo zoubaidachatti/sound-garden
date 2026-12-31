@@ -31,6 +31,7 @@ type GardenState = {
   removePlant: (id: string) => GardenPlant | null;
   undo: () => void;
   clear: () => void;
+  loadPlants: (plants: GardenPlant[]) => void;
 };
 
 export const useGardenStore = create<GardenState>((set, get) => {
@@ -98,6 +99,11 @@ export const useGardenStore = create<GardenState>((set, get) => {
     clear: () => set((state) => {
       if (state.plants.length === 0) return state;
       return withHistory(state, []);
+    }),
+    loadPlants: (plants) => set({
+      plants,
+      history: [],
+      canUndo: false,
     }),
   };
 });

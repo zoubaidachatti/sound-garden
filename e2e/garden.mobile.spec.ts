@@ -179,3 +179,91 @@ test("a full mixed garden stays responsive and plays within the voice cap", asyn
   );
   expect(pageErrors).toEqual([]);
 });
+
+test("shared gardens load on demand and edits save a separate copy", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+
+  const canvas = page.locator('[data-testid="garden-canvas"] canvas');
+  await expect(canvas).toBeVisible();
+  await page.getByRole("button", { name: "Select Reed seed" }).tap();
+  await canvas.tap({ position: { x: 195, y: 430 } });
+  await expect(page.getByText("1/12")).toBeVisible();
+
+  await page.getByRole("button", { name: "Show sound controls" }).tap();
+  const tempoSlider = page.getByRole("slider", { name: "Garden tempo" });
+  await tempoSlider.focus();
+  await tempoSlider.press("End");
+  await expect(page.getByText("120 BPM", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Hide sound controls" }).tap();
+
+  await page.getByRole("button", { name: "Save and copy garden link" }).tap();
+  const firstUrl = await page.getByLabel("Share link").inputValue();
+  const firstId = new URL(firstUrl).searchParams.get("garden");
+  expect(firstId).toBeTruthy();
+  await expect(
+    page.locator('[role="status"]').filter({ hasText: "Garden link copied" }),
+  ).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstUrl);
+
+  await page.goto(firstUrl);
+  await expect(page.getByRole("button", { name: "Tap to hear the shared garden" }))
+    .toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("1/12")).toBeVisible();
+  await expect(
+    page.locator('[role="status"]').filter({ hasText: "Shared garden loaded" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tap to hear the shared garden" })).toBeVisible();
+  await expect(page.getByTestId("loop-step")).toHaveText("Loop waiting");
+  await page.getByRole("button", { name: "Show sound controls" }).tap();
+  await expect(page.getByText("120 BPM", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Hide sound controls" }).tap();
+
+  await page.getByRole("button", { name: "Select Mushroom seed" }).tap();
+  await canvas.tap({ position: { x: 195, y: 350 } });
+  await expect(page.getByText("2/12")).toBeVisible();
+  await page.getByRole("button", { name: "Save and copy garden link" }).tap();
+
+  const secondUrl = await page.getByLabel("Share link").inputValue();
+  const secondId = new URL(secondUrl).searchParams.get("garden");
+  expect(secondId).toBeTruthy();
+  expect(secondId).not.toBe(firstId);
+  await expect(
+    page.locator('[role="status"]').filter({ hasText: "original shared garden is unchanged" }),
+  ).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(secondUrl);
+
+  const originalResponse = await page.request.get(
+    new URL(`/gardens/${firstId}`, firstUrl).toString(),
+  );
+  const copyResponse = await page.request.get(
+    new URL(`/gardens/${secondId}`, secondUrl).toString(),
+  );
+  expect(originalResponse.status()).toBe(200);
+  expect(copyResponse.status()).toBe(200);
+  expect((await originalResponse.json()).plants).toHaveLength(1);
+  expect((await copyResponse.json()).plants).toHaveLength(2);
+});
+
+test("shared garden not-found and load errors are announced", async ({ page }) => {
+  await page.goto("/?garden=missing-garden");
+  await expect(
+    page.locator('[role="alert"]').filter({ hasText: "That shared garden couldn’t be found" }),
+  ).toBeVisible();
+
+  await page.route("**/gardens/network-failure", (route) => route.abort());
+  await page.goto("/?garden=network-failure");
+  await expect(
+    page.locator('[role="alert"]').filter({ hasText: "We couldn’t load this garden" }),
+  ).toBeVisible();
+
+  await page.route("**/gardens", (route) => route.fulfill({
+    status: 429,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "Rate limited" }),
+  }));
+  await page.getByRole("button", { name: "Save and copy garden link" }).tap();
+  await expect(
+    page.locator('[role="alert"]').filter({ hasText: "Too many gardens have been saved recently" }),
+  ).toBeVisible();
+});

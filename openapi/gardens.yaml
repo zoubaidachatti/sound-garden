@@ -1,0 +1,169 @@
+openapi: 3.1.0
+info:
+  title: Sound Garden API
+  version: 1.0.0
+  description: Save an immutable garden snapshot and retrieve it by its share ID.
+servers:
+  - url: /
+paths:
+  /gardens:
+    post:
+      operationId: createGarden
+      summary: Save a new garden snapshot
+      description: |
+        Creates a new immutable garden copy. The request body must be no larger
+        than 12 KiB. Saving is rate limited to 10 requests per client IP per
+        minute.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGardenRequest"
+      responses:
+        "201":
+          description: The garden snapshot was saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Garden"
+        "400":
+          description: Invalid JSON or garden data.
+        "413":
+          description: The request body exceeds 12 KiB.
+        "429":
+          description: The client has exceeded the save rate limit.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds until another save is allowed.
+        "500":
+          description: The garden could not be saved due to a server error.
+  /gardens/{id}:
+    get:
+      operationId: getGarden
+      summary: Retrieve a saved garden
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        "200":
+          description: The requested garden snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Garden"
+        "404":
+          description: No garden exists with this ID.
+        "500":
+          description: The garden could not be retrieved due to a server error.
+components:
+  schemas:
+    CreateGardenRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - plants
+        - tempo
+      properties:
+        plants:
+          type: array
+          maxItems: 12
+          items:
+            $ref: "#/components/schemas/PlantInput"
+        tempo:
+          type: integer
+          minimum: 60
+          maximum: 120
+    PlantInput:
+      type: object
+      additionalProperties: false
+      required:
+        - species
+        - x
+        - z
+      properties:
+        species:
+          type: string
+          enum:
+            - bell
+            - reed
+            - mushroom
+            - grass
+        x:
+          type: number
+          minimum: -4
+          maximum: 4
+        z:
+          type: number
+          minimum: -4
+          maximum: 4
+    Garden:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - plants
+        - tempo
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        createdAt:
+          type: string
+          format: date-time
+        plants:
+          type: array
+          maxItems: 12
+          items:
+            $ref: "#/components/schemas/GardenPlant"
+        tempo:
+          type: integer
+          minimum: 60
+          maximum: 120
+    GardenPlant:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - species
+        - x
+        - z
+        - midi
+        - step
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        species:
+          type: string
+          enum:
+            - bell
+            - reed
+            - mushroom
+            - grass
+        x:
+          type: number
+          minimum: -4
+          maximum: 4
+        z:
+          type: number
+          minimum: -4
+          maximum: 4
+        midi:
+          type: integer
+          minimum: 60
+          maximum: 84
+        step:
+          type: integer
+          minimum: 0
+          maximum: 31
