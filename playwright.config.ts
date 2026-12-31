@@ -6,14 +6,15 @@ export default defineConfig({
   reporter: "list",
   timeout: 60_000,
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: "http://127.0.0.1:3001",
     ...devices["iPhone 13"],
     browserName: "chromium",
   },
   webServer: {
-    command: "pnpm dev --hostname 127.0.0.1",
-    url: "http://127.0.0.1:3000",
-    reuseExistingServer: !process.env.CI,
+    command: "pnpm dev --hostname 127.0.0.1 --port 3001",
+    url: "http://127.0.0.1:3001",
+    reuseExistingServer: false,
+    env: { NEXT_DIST_DIR: ".next-e2e" },
     timeout: 120_000,
   },
 });

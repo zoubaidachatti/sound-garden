@@ -16,6 +16,21 @@ const GardenScene = dynamic(
 );
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const SEED_DETAILS: Record<
+  PlantSpecies,
+  { title: string; description: string; glyph: string }
+> = {
+  bell: { title: "Bell flower", description: "A warm, delicate chime", glyph: "❀" },
+  reed: { title: "Reed", description: "A soft, drifting pad", glyph: "⌁" },
+  mushroom: { title: "Mushroom", description: "A low, rounded bass note", glyph: "◒" },
+  grass: { title: "Grass tuft", description: "A tiny, gentle percussion tap", glyph: "⋰" },
+};
+const SEED_TINT: Record<PlantSpecies, string> = {
+  bell: "border-fuchsia-100/20 bg-fuchsia-200/10",
+  reed: "border-teal-100/20 bg-teal-200/10",
+  mushroom: "border-rose-100/20 bg-rose-200/10",
+  grass: "border-lime-100/20 bg-lime-200/10",
+};
 
 function subscribeToMotionPreference(onChange: () => void) {
   const preference = window.matchMedia(REDUCED_MOTION_QUERY);
@@ -57,7 +72,7 @@ export function GardenExperience() {
 
   const onPlant = useCallback((plant: GardenPlant) => {
     const count = useGardenStore.getState().plants.length;
-    const speciesName = plant.species === "reed" ? "Reed" : "Bell flower";
+    const speciesName = SEED_DETAILS[plant.species].title;
     const plantCountLabel = count === 1 ? "1 plant in the garden" : `${count} plants in the garden`;
     setAnnouncement(
       `${speciesName} planted on loop step ${plant.step + 1}. ${plantCountLabel}.`,
@@ -71,7 +86,7 @@ export function GardenExperience() {
   ) => {
     setCurrentStep(step);
     if (plantIds.length > 0) {
-      const playedNames = species.map((item) => item === "reed" ? "Reed" : "Bell flower");
+      const playedNames = species.map((item) => SEED_DETAILS[item].title);
       setAnnouncement(`${playedNames.join(" and ")} played on loop step ${step + 1}.`);
     }
   }, []);
@@ -110,9 +125,7 @@ export function GardenExperience() {
     audioEngine?.setMood(nextIsNight ? "night" : "day");
   }, [audioEngine, isNight]);
 
-  const selectedSeed = selectedSpecies === "reed"
-    ? { title: "Reed", description: "A soft, drifting pad", glyph: "⌁" }
-    : { title: "Bell flower", description: "A warm, delicate chime", glyph: "❀" };
+  const selectedSeed = SEED_DETAILS[selectedSpecies];
 
   return (
     <main
@@ -194,8 +207,7 @@ export function GardenExperience() {
       <aside className="glass-panel absolute bottom-[max(1.1rem,env(safe-area-inset-bottom))] left-1/2 z-10 w-[min(92vw,390px)] -translate-x-1/2 rounded-[1.4rem] px-4 py-3.5 sm:bottom-8 sm:left-8 sm:w-[330px] sm:translate-x-0 sm:px-5 sm:py-4">
         <div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="Choose a seed">
           {PLANT_SPECIES.map((species) => {
-            const label = species === "reed" ? "Reed" : "Bell flower";
-            const glyph = species === "reed" ? "⌁" : "❀";
+            const { title: label, glyph } = SEED_DETAILS[species];
             const isSelected = selectedSpecies === species;
             return (
               <button
@@ -218,7 +230,7 @@ export function GardenExperience() {
         </div>
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="relative grid size-11 shrink-0 place-items-center rounded-2xl border border-fuchsia-100/20 bg-fuchsia-200/10">
+            <span className={`relative grid size-11 shrink-0 place-items-center rounded-2xl border ${SEED_TINT[selectedSpecies]}`}>
               <span aria-hidden="true" className="text-2xl leading-none">{selectedSeed.glyph}</span>
               <span className="absolute -bottom-1 -right-1 size-3 rounded-full border-2 border-[#17243a] bg-lime-200" />
             </span>

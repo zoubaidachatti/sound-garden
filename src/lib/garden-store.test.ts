@@ -23,6 +23,18 @@ describe("garden store", () => {
     expect(useGardenStore.getState().plants).toEqual([reed]);
   });
 
+  it("can plant both new seed types from the selected species", () => {
+    const store = useGardenStore.getState();
+    store.selectSpecies("mushroom");
+    const mushroom = store.plantAt(-2, 0, "mushroom-test");
+    store.selectSpecies("grass");
+    const grass = store.plantAt(0, -2, "grass-test");
+
+    expect(mushroom).toMatchObject({ species: "mushroom", midi: 72, step: 16 });
+    expect(grass).toMatchObject({ species: "grass", midi: 72, step: 24 });
+    expect(useGardenStore.getState().plants).toEqual([mushroom, grass]);
+  });
+
   it("keeps the island bounded and limits the total plant count", () => {
     const outside = useGardenStore.getState().addBellFlower(10, 0, "edge");
     expect(outside?.x).toBe(4);

@@ -3,10 +3,11 @@ export const LOOP_BARS = 8;
 export const STEPS_PER_BAR = 4;
 export const LOOP_STEPS = LOOP_BARS * STEPS_PER_BAR;
 export const MAX_PLANTS = 12;
-export const MAX_VOICES_PER_STEP = 4;
+export const MAX_SIMULTANEOUS_VOICES = 4;
+export const MAX_VOICES_PER_STEP = MAX_SIMULTANEOUS_VOICES;
 export const DEFAULT_TEMPO = 84;
 
-export const PLANT_SPECIES = ["bell", "reed"] as const;
+export const PLANT_SPECIES = ["bell", "reed", "mushroom", "grass"] as const;
 export type PlantSpecies = (typeof PLANT_SPECIES)[number];
 
 // C major pentatonic, spanning almost two octaves.
@@ -80,6 +81,18 @@ export function midiToFrequency(midi: number): number {
   return 440 * 2 ** ((midi - 69) / 12);
 }
 
+export function voiceBudget(
+  activeUntil: readonly number[],
+  scheduledAt: number,
+  maxVoices = MAX_SIMULTANEOUS_VOICES,
+): { activeUntil: number[]; available: number } {
+  const stillPlaying = activeUntil.filter((releaseAt) => releaseAt > scheduledAt);
+  return {
+    activeUntil: stillPlaying,
+    available: Math.max(0, maxVoices - stillPlaying.length),
+  };
+}
+
 export type StepPlant = PlantCoordinates & {
   id: string;
   midi: number;
@@ -91,6 +104,12 @@ export function plantsForStep(
   plants: readonly StepPlant[],
   step: number,
   maxVoices = MAX_VOICES_PER_STEP,
+  rotation = 0,
 ): readonly StepPlant[] {
-  return plants.filter((plant) => plant.step === step).slice(0, maxVoices);
+  const matching = plants.filter((plant) => plant.step === step);
+  if (matching.length === 0) return [];
+
+  const offset = ((Math.floor(rotation) % matching.length) + matching.length) % matching.length;
+  const rotated = matching.slice(offset).concat(matching.slice(0, offset));
+  return rotated.slice(0, maxVoices);
 }

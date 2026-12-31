@@ -9,6 +9,7 @@ import {
   positionToMusic,
   stepProgress,
   stepToTransportPosition,
+  voiceBudget,
 } from "./garden-music";
 
 describe("positionToMusic", () => {
@@ -58,6 +59,17 @@ describe("loop timing", () => {
     expect(midiToFrequency(84)).toBeCloseTo(1046.5, 0);
   });
 
+  it("keeps overlapping release tails under the global voice cap", () => {
+    expect(voiceBudget([2, 3], 1, 4)).toEqual({
+      activeUntil: [2, 3],
+      available: 2,
+    });
+    expect(voiceBudget([0.5, 2, 3, 4, 5], 1, 4)).toEqual({
+      activeUntil: [2, 3, 4, 5],
+      available: 0,
+    });
+  });
+
   it("limits simultaneous plants to the voice budget", () => {
     const plants = Array.from({ length: 6 }, (_, index) => ({
       id: `flower-${index}`,
@@ -70,5 +82,23 @@ describe("loop timing", () => {
 
     expect(plantsForStep(plants, 4)).toHaveLength(4);
     expect(plantsForStep(plants, 5)).toHaveLength(0);
+  });
+
+  it("rotates crowded steps so plants beyond the cap get a turn", () => {
+    const plants = Array.from({ length: 6 }, (_, index) => ({
+      id: `plant-${index}`,
+      x: 1,
+      z: 0,
+      midi: 60,
+      step: 4,
+      species: "bell" as const,
+    }));
+
+    expect(plantsForStep(plants, 4, 4, 0).map(({ id }) => id)).toEqual([
+      "plant-0", "plant-1", "plant-2", "plant-3",
+    ]);
+    expect(plantsForStep(plants, 4, 4, 4).map(({ id }) => id)).toEqual([
+      "plant-4", "plant-5", "plant-0", "plant-1",
+    ]);
   });
 });

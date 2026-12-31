@@ -74,3 +74,59 @@ test("plant and hear the reed pad from the selected seed", async ({ page }) => {
     timeout: 30_000,
   });
 });
+
+test("a full mixed garden stays responsive and plays within the voice cap", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.goto("/");
+
+  const canvas = page.locator('[data-testid="garden-canvas"] canvas');
+  await expect(canvas).toBeVisible();
+  const seeds = [
+    "Bell flower",
+    "Reed",
+    "Mushroom",
+    "Grass tuft",
+  ] as const;
+
+  const plantAtCenter = async () => {
+    await canvas.click({ position: { x: 195, y: 430 }, force: true });
+  };
+
+  for (const seed of seeds) {
+    await page.getByRole("button", { name: `Select ${seed} seed` }).evaluate((button) => {
+      (button as HTMLButtonElement).click();
+    });
+    await plantAtCenter();
+  }
+  await page.getByRole("button", { name: "Select Bell flower seed" }).evaluate((button) => {
+    (button as HTMLButtonElement).click();
+  });
+  for (let index = seeds.length; index < 12; index += 1) {
+    await plantAtCenter();
+  }
+  await expect(page.getByText("12/12")).toBeVisible();
+
+  const renderedFrames = await page.evaluate(() => new Promise<number>((resolve) => {
+    let frames = 0;
+    const startedAt = performance.now();
+    const countFrame = (now: number) => {
+      frames += 1;
+      if (now - startedAt >= 1_500) {
+        resolve(frames);
+      } else {
+        requestAnimationFrame(countFrame);
+      }
+    };
+    requestAnimationFrame(countFrame);
+  }));
+  expect(renderedFrames).toBeGreaterThan(30);
+
+  const liveStatus = page.locator('[aria-live="polite"]');
+  await page.getByRole("button", { name: "Enter the garden" }).tap();
+  await expect(liveStatus).toHaveText(
+    /Bell flower and Reed and Mushroom and Grass tuft played on loop step \d+\./,
+    { timeout: 30_000 },
+  );
+  expect(pageErrors).toEqual([]);
+});

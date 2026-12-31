@@ -1,9 +1,9 @@
 "use client";
 
-import { Canvas, useFrame } from "@react-three/fiber";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Color as ThreeColor, Matrix4, Object3D } from "three";
-import type { Color, Group, InstancedMesh } from "three";
+import type { Color, InstancedMesh } from "three";
 import type { ThreeEvent } from "@react-three/fiber";
 import { useGardenStore } from "@/lib/garden-store";
 import type { GardenPlant } from "@/lib/garden-store";
@@ -28,6 +28,22 @@ type GardenSceneProps = {
   isNight: boolean;
 };
 
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+
+function subscribeToCoarsePointer(onChange: () => void) {
+  const preference = window.matchMedia(COARSE_POINTER_QUERY);
+  preference.addEventListener("change", onChange);
+  return () => preference.removeEventListener("change", onChange);
+}
+
+function getCoarsePointerPreference() {
+  return window.matchMedia(COARSE_POINTER_QUERY).matches;
+}
+
+function getServerCoarsePointerPreference() {
+  return false;
+}
+
 export function GardenScene({
   runtime,
   onPlant,
@@ -36,6 +52,11 @@ export function GardenScene({
 }: GardenSceneProps) {
   const plants = useGardenStore((state) => state.plants);
   const plantAt = useGardenStore((state) => state.plantAt);
+  const coarsePointer = useSyncExternalStore(
+    subscribeToCoarsePointer,
+    getCoarsePointerPreference,
+    getServerCoarsePointerPreference,
+  );
 
   const handleGroundTap = useCallback((event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
@@ -47,7 +68,7 @@ export function GardenScene({
   return (
     <div className="garden-canvas absolute inset-0" data-testid="garden-canvas">
       <Canvas
-        dpr={[1, 1.45]}
+        dpr={coarsePointer ? 0.75 : [1, 1.45]}
         camera={{ position: [0, 7.7, 9.4], fov: 40 }}
         gl={{ alpha: true, antialias: false, powerPreference: "low-power" }}
         onCreated={({ gl }) => {
@@ -81,6 +102,23 @@ const REED_STALKS = [
   { x: 0, z: -0.04, height: 2.08, lean: 0.02 },
   { x: 0.25, z: 0.04, height: 1.72, lean: 0.2 },
 ] as const;
+const MUSHROOM_SPOTS = [
+  { x: -0.18, y: 1.005, z: -0.1 },
+  { x: 0.16, y: 1.025, z: -0.12 },
+  { x: -0.06, y: 1.055, z: 0.08 },
+  { x: 0.22, y: 0.97, z: 0.1 },
+  { x: -0.23, y: 0.96, z: 0.1 },
+] as const;
+const GRASS_BLADES = Array.from({ length: 7 }, (_, index) => {
+  const angle = (index / 7) * Math.PI * 2;
+  return {
+    x: Math.cos(angle) * (0.08 + (index % 2) * 0.045),
+    z: Math.sin(angle) * (0.08 + (index % 2) * 0.045),
+    height: 0.63 + (index % 4) * 0.1,
+    lean: Math.cos(angle) * (0.18 + (index % 3) * 0.045),
+    leanX: Math.sin(angle) * 0.12,
+  };
+});
 
 function SceneContents({
   plants,
@@ -92,12 +130,21 @@ function SceneContents({
   const playhead = useRef<Object3D>(null);
   const previousStep = useRef(-1);
   const stepStartedAt = useRef(0);
+  const sceneWidth = useThree((state) => state.size.width);
   const bellFlowers = useMemo(
     () => plants.filter((plant) => plant.species === "bell"),
     [plants],
   );
   const reeds = useMemo(
     () => plants.filter((plant) => plant.species === "reed"),
+    [plants],
+  );
+  const mushrooms = useMemo(
+    () => plants.filter((plant) => plant.species === "mushroom"),
+    [plants],
+  );
+  const grass = useMemo(
+    () => plants.filter((plant) => plant.species === "grass"),
     [plants],
   );
 
@@ -164,16 +211,23 @@ function SceneContents({
       </group>
 
       <IslandDetails />
-      {bellFlowers.map((plant) => (
-        <BellFlowerVisual
-          key={plant.id}
-          plant={plant}
-          runtime={runtime}
-          reducedMotion={reducedMotion}
-        />
-      ))}
+      <BellFlowerGardenVisuals
+        plants={bellFlowers}
+        runtime={runtime}
+        reducedMotion={reducedMotion}
+      />
       <ReedGardenVisuals
         plants={reeds}
+        runtime={runtime}
+        reducedMotion={reducedMotion}
+      />
+      <MushroomGardenVisuals
+        plants={mushrooms}
+        runtime={runtime}
+        reducedMotion={reducedMotion}
+      />
+      <GrassGardenVisuals
+        plants={grass}
         runtime={runtime}
         reducedMotion={reducedMotion}
       />
@@ -182,18 +236,16 @@ function SceneContents({
         runtime={runtime}
         reducedMotion={reducedMotion}
       />
-      <EffectComposer
-        multisampling={0}
-        resolutionScale={0.55}
-      >
-        <Bloom
-          intensity={0.55}
-          luminanceThreshold={0.84}
-          luminanceSmoothing={0.18}
-          mipmapBlur
-          levels={3}
-        />
-      </EffectComposer>
+      {sceneWidth >= 640 && (
+        <EffectComposer multisampling={0} resolutionScale={0.55}>
+          <Bloom
+            intensity={0.38}
+            luminanceThreshold={0.84}
+            luminanceSmoothing={0.18}
+            levels={2}
+          />
+        </EffectComposer>
+      )}
     </>
   );
 }
@@ -244,87 +296,172 @@ function IslandDetails() {
   );
 }
 
-function BellFlowerVisual({
-  plant,
+type PlantMotion = { bornAt: number; wasActive: boolean; pulseAt: number };
+
+function BellFlowerGardenVisuals({
+  plants,
   runtime,
   reducedMotion,
 }: {
-  plant: GardenPlant;
+  plants: readonly GardenPlant[];
   runtime: GardenVisualRuntime;
   reducedMotion: boolean;
 }) {
-  const flower = useRef<Group>(null);
-  const bell = useRef<Group>(null);
-  const bornAt = useRef<number | null>(null);
-  const wasActive = useRef(false);
-  const pulseStartedAt = useRef(0);
+  const stems = useRef<InstancedMesh>(null);
+  const leaves = useRef<InstancedMesh>(null);
+  const bells = useRef<InstancedMesh>(null);
+  const rims = useRef<InstancedMesh>(null);
+  const centers = useRef<InstancedMesh>(null);
+  const root = useRef(new Object3D());
+  const part = useRef(new Object3D());
+  const head = useRef(new Object3D());
+  const combinedMatrix = useRef(new Matrix4());
+  const headMatrix = useRef(new Matrix4());
+  const motionById = useRef(new Map<string, PlantMotion>());
 
   useFrame((state) => {
-    const group = flower.current;
-    if (!group) return;
+    const stemMesh = stems.current;
+    const leafMesh = leaves.current;
+    const bellMesh = bells.current;
+    const rimMesh = rims.current;
+    const centerMesh = centers.current;
+    if (!stemMesh || !leafMesh || !bellMesh || !rimMesh || !centerMesh) return;
 
     const elapsed = state.clock.elapsedTime;
-    const active = runtime.activePlantIds.has(plant.id);
-    bornAt.current ??= elapsed;
-    const growth = reducedMotion ? 1 : Math.min(1, (elapsed - bornAt.current) / 0.85);
-    if (active && !wasActive.current) pulseStartedAt.current = elapsed;
-    wasActive.current = active;
+    const rootObject = root.current;
+    const partObject = part.current;
+    const headObject = head.current;
+    const matrix = combinedMatrix.current;
+    const headWorldMatrix = headMatrix.current;
+    stemMesh.count = plants.length;
+    leafMesh.count = plants.length * 2;
+    bellMesh.count = plants.length;
+    rimMesh.count = plants.length;
+    centerMesh.count = plants.length;
 
-    const pulseAge = elapsed - pulseStartedAt.current;
-    const pulse = active && !reducedMotion
-      ? Math.exp(-pulseAge * 8) * Math.sin(pulseAge * 17) * 0.2
-      : 0;
-    const sway = reducedMotion ? 0 : Math.sin(elapsed * 1.25 + plant.x * 2) * 0.035;
+    plants.forEach((plant, plantIndex) => {
+      let plantMotion = motionById.current.get(plant.id);
+      if (!plantMotion) {
+        plantMotion = { bornAt: elapsed, wasActive: false, pulseAt: elapsed };
+        motionById.current.set(plant.id, plantMotion);
+      }
 
-    group.scale.setScalar(growth * (1 + pulse));
-    group.rotation.z = sway + (active && !reducedMotion ? pulse * 0.45 : 0);
-    group.position.y = 0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.42 : 0);
-    if (bell.current) {
-      bell.current.rotation.z = reducedMotion
+      const active = runtime.activePlantIds.has(plant.id);
+      if (active && !plantMotion.wasActive) plantMotion.pulseAt = elapsed;
+      plantMotion.wasActive = active;
+      const growth = reducedMotion
+        ? 1
+        : Math.min(1, (elapsed - plantMotion.bornAt) / 0.85);
+      const pulseAge = elapsed - plantMotion.pulseAt;
+      const pulse = active && !reducedMotion
+        ? Math.exp(-pulseAge * 8) * Math.sin(pulseAge * 17) * 0.2
+        : 0;
+      const sway = reducedMotion
         ? 0
-        : Math.sin(elapsed * 1.7 + plant.z) * 0.05 + (active ? pulse * 0.5 : 0);
-    }
+        : Math.sin(elapsed * 1.25 + plant.x * 2) * 0.035;
+
+      rootObject.position.set(
+        plant.x,
+        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.42 : 0),
+        plant.z,
+      );
+      rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse * 0.45 : 0));
+      rootObject.scale.setScalar(growth * (1 + pulse));
+      rootObject.updateMatrix();
+
+      partObject.position.set(0, 0.73, 0);
+      partObject.rotation.set(0, 0, 0);
+      partObject.scale.set(1, 1.35, 1);
+      partObject.updateMatrix();
+      matrix.multiplyMatrices(rootObject.matrix, partObject.matrix);
+      stemMesh.setMatrixAt(plantIndex, matrix);
+
+      for (let leafIndex = 0; leafIndex < 2; leafIndex += 1) {
+        const x = leafIndex === 0 ? -0.14 : 0.15;
+        const y = leafIndex === 0 ? 0.42 : 0.65;
+        partObject.position.set(x, y, 0);
+        partObject.rotation.set(leafIndex === 0 ? 0.15 : -0.1, 0, leafIndex === 0 ? 0.65 : -0.62);
+        partObject.scale.set(
+          leafIndex === 0 ? 0.22 : 0.2,
+          leafIndex === 0 ? 0.075 : 0.07,
+          leafIndex === 0 ? 0.11 : 0.1,
+        );
+        partObject.updateMatrix();
+        matrix.multiplyMatrices(rootObject.matrix, partObject.matrix);
+        leafMesh.setMatrixAt(plantIndex * 2 + leafIndex, matrix);
+      }
+
+      headObject.position.set(0, 1.4, 0);
+      headObject.rotation.set(
+        0,
+        0,
+        reducedMotion ? 0 : Math.sin(elapsed * 1.7 + plant.z) * 0.05 + pulse * 0.5,
+      );
+      headObject.scale.setScalar(1);
+      headObject.updateMatrix();
+      headWorldMatrix.multiplyMatrices(rootObject.matrix, headObject.matrix);
+
+      partObject.position.set(0, 0, 0);
+      partObject.rotation.set(0, 0, 0);
+      partObject.scale.setScalar(1);
+      partObject.updateMatrix();
+      matrix.multiplyMatrices(headWorldMatrix, partObject.matrix);
+      bellMesh.setMatrixAt(plantIndex, matrix);
+
+      partObject.position.set(0, -0.22, 0);
+      partObject.rotation.set(0, 0, 0);
+      partObject.scale.setScalar(1);
+      partObject.updateMatrix();
+      matrix.multiplyMatrices(headWorldMatrix, partObject.matrix);
+      rimMesh.setMatrixAt(plantIndex, matrix);
+
+      partObject.position.set(0, -0.31, 0);
+      partObject.rotation.set(0, 0, 0);
+      partObject.scale.setScalar(1);
+      partObject.updateMatrix();
+      matrix.multiplyMatrices(headWorldMatrix, partObject.matrix);
+      centerMesh.setMatrixAt(plantIndex, matrix);
+    });
+
+    stemMesh.instanceMatrix.needsUpdate = true;
+    leafMesh.instanceMatrix.needsUpdate = true;
+    bellMesh.instanceMatrix.needsUpdate = true;
+    rimMesh.instanceMatrix.needsUpdate = true;
+    centerMesh.instanceMatrix.needsUpdate = true;
   });
 
-  return (
-    <group ref={flower} position={[plant.x, 0.13, plant.z]} scale={0.01}>
-      <mesh position={[0, 0.73, 0]} castShadow>
-        <cylinderGeometry args={[0.035, 0.07, 1.35, 8]} />
-        <meshStandardMaterial color="#568469" roughness={0.86} />
-      </mesh>
-      <mesh position={[-0.14, 0.42, 0]} rotation={[0.15, 0, 0.65]} scale={[0.22, 0.075, 0.11]} castShadow>
-        <sphereGeometry args={[1, 12, 8]} />
-        <meshStandardMaterial color="#82a978" roughness={0.8} />
-      </mesh>
-      <mesh position={[0.15, 0.65, 0]} rotation={[-0.1, 0, -0.62]} scale={[0.2, 0.07, 0.1]} castShadow>
-        <sphereGeometry args={[1, 12, 8]} />
-        <meshStandardMaterial color="#709c73" roughness={0.8} />
-      </mesh>
+  const caps = MAX_PLANTS;
 
-      <group ref={bell} position={[0, 1.4, 0]}>
-        <mesh castShadow>
-          <sphereGeometry args={[0.34, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.82]} />
-          <meshStandardMaterial
-            color="#dcb9ef"
-            emissive="#8357a0"
-            emissiveIntensity={0.34}
-            roughness={0.42}
-          />
-        </mesh>
-        <mesh position={[0, -0.22, 0]} castShadow>
-          <torusGeometry args={[0.265, 0.055, 8, 24]} />
-          <meshStandardMaterial color="#f0d7fa" roughness={0.4} />
-        </mesh>
-        <mesh position={[0, -0.31, 0]}>
-          <sphereGeometry args={[0.07, 12, 8]} />
-          <meshStandardMaterial color="#f6dfa3" emissive="#f4dc9b" emissiveIntensity={0.25} />
-        </mesh>
-      </group>
-    </group>
+  return (
+    <>
+      <instancedMesh ref={stems} args={[undefined, undefined, caps]} frustumCulled={false}>
+        <cylinderGeometry args={[0.035, 0.07, 1, 8]} />
+        <meshStandardMaterial color="#568469" roughness={0.86} />
+      </instancedMesh>
+      <instancedMesh ref={leaves} args={[undefined, undefined, caps * 2]} frustumCulled={false}>
+        <sphereGeometry args={[1, 12, 8]} />
+        <meshStandardMaterial color="#79a07a" roughness={0.84} />
+      </instancedMesh>
+      <instancedMesh ref={bells} args={[undefined, undefined, caps]} frustumCulled={false}>
+        <sphereGeometry args={[0.34, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.82]} />
+        <meshStandardMaterial
+          color="#d7b4d7"
+          emissive="#8b628d"
+          emissiveIntensity={0.34}
+          roughness={0.48}
+        />
+      </instancedMesh>
+      <instancedMesh ref={rims} args={[undefined, undefined, caps]} frustumCulled={false}>
+        <torusGeometry args={[0.265, 0.055, 8, 24]} />
+        <meshStandardMaterial color="#eddaea" roughness={0.48} />
+      </instancedMesh>
+      <instancedMesh ref={centers} args={[undefined, undefined, caps]} frustumCulled={false}>
+        <sphereGeometry args={[0.07, 12, 8]} />
+        <meshStandardMaterial color="#e8d49f" emissive="#b39a69" emissiveIntensity={0.25} />
+      </instancedMesh>
+    </>
   );
 }
-
-type ReedMotion = { bornAt: number; wasActive: boolean; pulseAt: number };
 
 function ReedGardenVisuals({
   plants,
@@ -341,7 +478,7 @@ function ReedGardenVisuals({
   const root = useRef(new Object3D());
   const part = useRef(new Object3D());
   const combinedMatrix = useRef(new Matrix4());
-  const motionById = useRef(new Map<string, ReedMotion>());
+  const motionById = useRef(new Map<string, PlantMotion>());
   const capacity = MAX_PLANTS * REED_STALKS.length;
 
   useFrame((state) => {
@@ -466,6 +603,209 @@ function ReedGardenVisuals({
   );
 }
 
+function MushroomGardenVisuals({
+  plants,
+  runtime,
+  reducedMotion,
+}: {
+  plants: readonly GardenPlant[];
+  runtime: GardenVisualRuntime;
+  reducedMotion: boolean;
+}) {
+  const stems = useRef<InstancedMesh>(null);
+  const caps = useRef<InstancedMesh>(null);
+  const spots = useRef<InstancedMesh>(null);
+  const root = useRef(new Object3D());
+  const part = useRef(new Object3D());
+  const matrix = useRef(new Matrix4());
+  const motionById = useRef(new Map<string, PlantMotion>());
+
+  useFrame((state) => {
+    const stemMesh = stems.current;
+    const capMesh = caps.current;
+    const spotMesh = spots.current;
+    const rootObject = root.current;
+    const partObject = part.current;
+    const combinedMatrix = matrix.current;
+    if (!stemMesh || !capMesh || !spotMesh) return;
+
+    const elapsed = state.clock.elapsedTime;
+    stemMesh.count = plants.length;
+    capMesh.count = plants.length;
+    spotMesh.count = plants.length * MUSHROOM_SPOTS.length;
+
+    plants.forEach((plant, plantIndex) => {
+      let plantMotion = motionById.current.get(plant.id);
+      if (!plantMotion) {
+        plantMotion = { bornAt: elapsed, wasActive: false, pulseAt: elapsed };
+        motionById.current.set(plant.id, plantMotion);
+      }
+
+      const active = runtime.activePlantIds.has(plant.id);
+      if (active && !plantMotion.wasActive) plantMotion.pulseAt = elapsed;
+      plantMotion.wasActive = active;
+      const growth = reducedMotion
+        ? 1
+        : Math.min(1, (elapsed - plantMotion.bornAt) / 0.8);
+      const pulseAge = elapsed - plantMotion.pulseAt;
+      const pulse = active && !reducedMotion
+        ? Math.exp(-pulseAge * 7) * Math.sin(pulseAge * 15) * 0.12
+        : 0;
+      const sway = reducedMotion ? 0 : Math.sin(elapsed * 0.8 + plant.z) * 0.018;
+
+      rootObject.position.set(
+        plant.x,
+        0.13 + (active && !reducedMotion ? Math.max(0, pulse) * 0.24 : 0),
+        plant.z,
+      );
+      rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse * 0.3 : 0));
+      rootObject.scale.setScalar(growth * (1 + pulse));
+      rootObject.updateMatrix();
+
+      partObject.position.set(0, 0.31, 0);
+      partObject.rotation.set(0, 0, 0);
+      partObject.scale.set(1, 0.62, 1);
+      partObject.updateMatrix();
+      combinedMatrix.multiplyMatrices(rootObject.matrix, partObject.matrix);
+      stemMesh.setMatrixAt(plantIndex, combinedMatrix);
+
+      partObject.position.set(0, 0.76, 0);
+      partObject.rotation.set(0, 0, sway * 0.35);
+      partObject.scale.set(0.44, 0.26, 0.41);
+      partObject.updateMatrix();
+      combinedMatrix.multiplyMatrices(rootObject.matrix, partObject.matrix);
+      capMesh.setMatrixAt(plantIndex, combinedMatrix);
+
+      MUSHROOM_SPOTS.forEach((spot, spotIndex) => {
+        const instance = plantIndex * MUSHROOM_SPOTS.length + spotIndex;
+        partObject.position.set(spot.x, spot.y, spot.z);
+        partObject.rotation.set(0, 0, 0);
+        partObject.scale.set(0.047, 0.025, 0.044);
+        partObject.updateMatrix();
+        combinedMatrix.multiplyMatrices(rootObject.matrix, partObject.matrix);
+        spotMesh.setMatrixAt(instance, combinedMatrix);
+      });
+    });
+
+    stemMesh.instanceMatrix.needsUpdate = true;
+    capMesh.instanceMatrix.needsUpdate = true;
+    spotMesh.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <>
+      <instancedMesh
+        ref={stems}
+        args={[undefined, undefined, MAX_PLANTS]}
+        frustumCulled={false}
+      >
+        <cylinderGeometry args={[0.15, 0.19, 1, 10]} />
+        <meshStandardMaterial color="#d7c6ab" roughness={0.92} />
+      </instancedMesh>
+      <instancedMesh
+        ref={caps}
+        args={[undefined, undefined, MAX_PLANTS]}
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62]} />
+        <meshStandardMaterial
+          color="#ae716f"
+          emissive="#734a4d"
+          emissiveIntensity={0.18}
+          roughness={0.82}
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={spots}
+        args={[undefined, undefined, MAX_PLANTS * MUSHROOM_SPOTS.length]}
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[1, 8, 6]} />
+        <meshStandardMaterial color="#e7d8bd" roughness={0.9} />
+      </instancedMesh>
+    </>
+  );
+}
+
+function GrassGardenVisuals({
+  plants,
+  runtime,
+  reducedMotion,
+}: {
+  plants: readonly GardenPlant[];
+  runtime: GardenVisualRuntime;
+  reducedMotion: boolean;
+}) {
+  const bladesMesh = useRef<InstancedMesh>(null);
+  const root = useRef(new Object3D());
+  const blade = useRef(new Object3D());
+  const matrix = useRef(new Matrix4());
+  const motionById = useRef(new Map<string, PlantMotion>());
+
+  useFrame((state) => {
+    const mesh = bladesMesh.current;
+    const rootObject = root.current;
+    const bladeObject = blade.current;
+    const combinedMatrix = matrix.current;
+    if (!mesh) return;
+
+    const elapsed = state.clock.elapsedTime;
+    mesh.count = plants.length * GRASS_BLADES.length;
+    plants.forEach((plant, plantIndex) => {
+      let plantMotion = motionById.current.get(plant.id);
+      if (!plantMotion) {
+        plantMotion = { bornAt: elapsed, wasActive: false, pulseAt: elapsed };
+        motionById.current.set(plant.id, plantMotion);
+      }
+
+      const active = runtime.activePlantIds.has(plant.id);
+      if (active && !plantMotion.wasActive) plantMotion.pulseAt = elapsed;
+      plantMotion.wasActive = active;
+      const growth = reducedMotion
+        ? 1
+        : Math.min(1, (elapsed - plantMotion.bornAt) / 0.65);
+      const pulseAge = elapsed - plantMotion.pulseAt;
+      const pulse = active && !reducedMotion
+        ? Math.exp(-pulseAge * 8) * Math.sin(pulseAge * 19) * 0.095
+        : 0;
+      const sway = reducedMotion
+        ? 0
+        : Math.sin(elapsed * 1.65 + plant.x * 2) * 0.025;
+
+      rootObject.position.set(plant.x, 0.13, plant.z);
+      rootObject.rotation.set(0, 0, sway + (active && !reducedMotion ? pulse : 0));
+      rootObject.scale.setScalar(growth * (1 + pulse));
+      rootObject.updateMatrix();
+
+      GRASS_BLADES.forEach((bladeData, bladeIndex) => {
+        const instance = plantIndex * GRASS_BLADES.length + bladeIndex;
+        bladeObject.position.set(bladeData.x, bladeData.height / 2, bladeData.z);
+        bladeObject.rotation.set(
+          bladeData.leanX + (reducedMotion ? 0 : Math.sin(elapsed + bladeIndex) * 0.025),
+          0,
+          bladeData.lean + (active && !reducedMotion ? pulse * 0.22 : 0),
+        );
+        bladeObject.scale.set(0.68, bladeData.height, 0.68);
+        bladeObject.updateMatrix();
+        combinedMatrix.multiplyMatrices(rootObject.matrix, bladeObject.matrix);
+        mesh.setMatrixAt(instance, combinedMatrix);
+      });
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh
+      ref={bladesMesh}
+      args={[undefined, undefined, MAX_PLANTS * GRASS_BLADES.length]}
+      frustumCulled={false}
+    >
+      <coneGeometry args={[0.07, 1, 5]} />
+      <meshStandardMaterial color="#829678" roughness={0.9} />
+    </instancedMesh>
+  );
+}
+
 type Particle = {
   x: number;
   y: number;
@@ -532,14 +872,24 @@ function PlaybackParticles({
             const angle = index * 2.4 + nextParticle * 0.7;
             const speed = 0.24 + (index % 3) * 0.075;
             particle.x = plant.x;
-            particle.y = plant.species === "reed" ? 2.25 : 1.68;
+            particle.y = {
+              bell: 1.68,
+              reed: 2.25,
+              mushroom: 1.23,
+              grass: 0.92,
+            }[plant.species];
             particle.z = plant.z;
             particle.vx = Math.cos(angle) * speed;
             particle.vy = 0.36 + (index % 3) * 0.1;
             particle.vz = Math.sin(angle) * speed;
             particle.bornAt = elapsed;
             particle.size = 0.035 + (index % 2) * 0.012;
-            particle.color = plant.species === "reed" ? "#e5d7bd" : "#e2c7e9";
+            particle.color = {
+              bell: "#e2c7e9",
+              reed: "#e5d7bd",
+              mushroom: "#e4c4ae",
+              grass: "#cad9b6",
+            }[plant.species];
             nextParticle += 1;
           }
         }
